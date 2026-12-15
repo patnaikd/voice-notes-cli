@@ -165,7 +165,7 @@ export function MeetingDrawer({ meetingId, onClose }: { meetingId: string; onClo
                       : notesBusy
                         ? "Notes are being written…"
                         : m?.notes_status === "skipped"
-                          ? "No speech in this meeting, so no notes."
+                          ? "No meaningful speech in this meeting, so no notes."
                           : "No notes yet."}
                   </div>
                 )}

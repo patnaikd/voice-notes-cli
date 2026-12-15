@@ -1,8 +1,10 @@
-import { memo, useCallback, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "../api/client";
+import { fmtDate, fmtRange } from "../lib/format";
 import { groupMeetings, orphanSegments } from "../lib/grouping";
 import { useAppState, useAppStateList, useDispatch, useStore } from "../state/store";
 import type { Meeting } from "../types";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { MeetingCard } from "./MeetingCard";
 
 export function MeetingsTimeline({ onOpen }: { onOpen: (id: string) => void }) {
@@ -16,11 +18,25 @@ export function MeetingsTimeline({ onOpen }: { onOpen: (id: string) => void }) {
   const [selected, setSelected] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
+  const [emptyOnly, setEmptyOnly] = useState(false);
+  const [confirming, setConfirming] = useState(false);
 
-  const groups = useMemo(() => groupMeetings(meetings, orphans), [meetings, orphans]);
+  const emptyIds = useMemo(() => Object.values(meetings).filter((m) => m.tag === "empty").map((m) => m.id), [meetings]);
+  const groups = useMemo(
+    () =>
+      emptyOnly
+        ? groupMeetings(Object.fromEntries(emptyIds.map((id) => [id, meetings[id]])), [])
+        : groupMeetings(meetings, orphans),
+    [meetings, orphans, emptyOnly, emptyIds],
+  );
+  // Back to the full list once the last empty meeting is gone.
+  useEffect(() => {
+    if (emptyIds.length === 0) setEmptyOnly(false);
+  }, [emptyIds.length]);
 
   // Drop selections for meetings that no longer exist (merged away, removed).
-  const liveSelected = selected.filter((id) => id in meetings);
+  // With the filter on, only visible meetings count, so nothing hidden can be deleted.
+  const liveSelected = selected.filter((id) => id in meetings && (!emptyOnly || meetings[id].tag === "empty"));
 
   const toggle = useCallback((id: string, on: boolean) => {
     setSelected((prev) => (on ? (prev.includes(id) ? prev : [...prev, id]) : prev.filter((x) => x !== id)));
@@ -39,6 +55,27 @@ export function MeetingsTimeline({ onOpen }: { onOpen: (id: string) => void }) {
     } finally {
       setBusy(false);
     }
+  };
+
+  const removeSelected = async () => {
+    setConfirming(false);
+    setBusy(true);
+    let deleted = 0;
+    for (const id of liveSelected) {
+      const segmentIds = meetings[id].segment_ids;
+      try {
+        await api.deleteMeeting(id);
+      } catch {
+        continue; // toast already shown; the meeting stays selected
+      }
+      deleted += 1;
+      dispatch({ type: "meeting_removed", id });
+      for (const segmentId of segmentIds) dispatch({ type: "segment_removed", id: segmentId });
+    }
+    if (deleted) {
+      dispatch({ type: "toast", level: "info", message: `Deleted ${deleted} ${deleted === 1 ? "meeting" : "meetings"}` });
+    }
+    setBusy(false);
   };
 
   const loadOlder = async () => {
@@ -65,9 +102,38 @@ export function MeetingsTimeline({ onOpen }: { onOpen: (id: string) => void }) {
       <div className="panel-head">
         <h2>Meetings</h2>
         <div className="panel-actions">
+          {emptyIds.length > 0 && (
+            <button
+              className="btn btn-sm"
+              data-testid="empty-filter"
+              aria-pressed={emptyOnly}
+              onClick={() => {
+                setEmptyOnly(!emptyOnly);
+                setSelected([]);
+              }}
+              title="Show only meetings with no speech or nothing meaningful in the transcript"
+            >
+              Empty ({emptyIds.length})
+            </button>
+          )}
+          {emptyOnly && liveSelected.length < emptyIds.length && (
+            <button className="btn btn-ghost btn-sm" data-testid="select-empty" onClick={() => setSelected(emptyIds)}>
+              Select all
+            </button>
+          )}
           {liveSelected.length > 0 && (
             <button className="btn btn-ghost btn-sm" onClick={() => setSelected([])}>
               Clear ({liveSelected.length})
+            </button>
+          )}
+          {liveSelected.length > 0 && (
+            <button
+              className="btn btn-ghost btn-sm btn-danger-text"
+              data-testid="delete-selected-btn"
+              disabled={busy}
+              onClick={() => setConfirming(true)}
+            >
+              Delete selected ({liveSelected.length})
             </button>
           )}
           <button
@@ -130,6 +196,31 @@ export function MeetingsTimeline({ onOpen }: { onOpen: (id: string) => void }) {
           </div>
         )}
       </div>
+      {confirming && liveSelected.length > 0 && (
+        <ConfirmDialog
+          title={liveSelected.length === 1 ? "Delete this meeting?" : `Delete ${liveSelected.length} meetings?`}
+          body={
+            <>
+              They disappear from the app. The files are moved to the <code>trash</code> folder in the data directory, so
+              they can be restored by hand.
+              <ul className="delete-list">
+                {liveSelected.map((id) => (
+                  <li key={id}>
+                    {meetings[id].title}{" "}
+                    <span className="muted small">
+                      {fmtDate(meetings[id].started_at)} · {fmtRange(meetings[id].started_at, meetings[id].ended_at)}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </>
+          }
+          confirmLabel={liveSelected.length === 1 ? "Delete meeting" : `Delete ${liveSelected.length} meetings`}
+          danger
+          onConfirm={removeSelected}
+          onCancel={() => setConfirming(false)}
+        />
+      )}
     </div>
   );
 }

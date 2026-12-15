@@ -78,7 +78,7 @@ interface Segment {
 type NotesStatus = "none" | "queued" | "running" | "done" | "failed" | "skipped";
 interface Meeting {
   id: string;                 // 12 hex chars
-  title: string;              // default "Meeting HH:MM" from first segment start; user can rename
+  title: string;              // default "Meeting HH:MM" from first segment start; the notes job replaces a default title; user can rename
   segment_ids: string[];      // ordered by segment start
   started_at: string;
   ended_at: string | null;
@@ -87,6 +87,7 @@ interface Meeting {
   notes_stale?: boolean;      // transcript lines were deleted after these notes were written
   merged_by: null | "user" | "auto";
   auto_merge_reason: string | null;
+  tag?: null | "empty";       // "empty" = no speech, or nothing meaningful in the transcript
 }
 interface Line {              // finalized transcript line
   segment_id: string;
@@ -184,8 +185,10 @@ Every message is `{"type": string, ...}`. On connect the server sends a `snapsho
 - **On segment close**: if the segment has speech and the previous segment (by start time) ended within 2 minutes of this one's start, has speech, and `settings.auto_merge` is on, then enqueue `continuation(segment)` first. Otherwise mark continuation `skipped` and enqueue `notes(meeting)`.
 - **Continuation job**: send the last ~6000 chars of the previous meeting's transcript and the first ~6000 chars of this segment. System prompt asks for strict JSON `{"is_continuation": bool, "confidence": 0..1, "reason": "<one sentence>"}`. If the result is a continuation with confidence ≥ `auto_merge_min_confidence`, merge into the previous segment's meeting (`merged_by:"auto"`, `auto_merge_reason`) and enqueue `notes(merged meeting)`. Otherwise enqueue `notes(own meeting)`. A parse failure counts as "not a continuation" with `status:"failed"`.
 - **Notes job** for a meeting: concatenate segment transcripts in order (each segment under a `## HH:MM–HH:MM` heading, timestamps shown as wall clock) and run `refine()`. Single-segment meetings write `notes.md` in the segment folder. Multi-segment meetings write to `merged/<id>/`. Coalesce: if a notes job for the same meeting is already queued, do not add another. If the meeting changed while running (merge/split), discard the result and let the newer job run.
+- **Naming and tagging** (`describe.py`): after writing notes, the notes job makes one more Claude call with the notes and the start of the transcript. It answers strict JSON `{"meaningful": bool, "title": string}`. The title is applied only while the meeting still has its default title, so user names are never replaced. `meaningful: false` sets `tag:"empty"`. A failed or unparsable answer leaves the title alone and sets no tag; the notes are kept.
+- `tag:"empty"` is also set without Claude when a meeting has no speech, or only filler words and noise annotations (then `notes_status:"skipped"`). Merging and splitting clear the tag, and the next notes job sets it again. Silent meetings indexed before tags existed are tagged on start.
 - Empty segments (`status:"empty"`) get `notes_status:"skipped"` and never call the LLM.
-- `--fake-llm`: continuation returns `is_continuation = true` iff both texts contain the same word that is 6+ letters long (deterministic test hook). Notes return `# Notes\n\n## Summary\n<first 200 chars>` after a 0.5 s sleep.
+- `--fake-llm`: continuation returns `is_continuation = true` iff both texts contain the same word that is 6+ letters long (deterministic test hook). Notes return `# Notes\n\n## Summary\n<first 200 chars>` after a 0.5 s sleep. The title is the first four words of the transcript, and the word "gibberish" makes a meeting meaningless.
 
 ## Reliability
 
@@ -204,9 +207,9 @@ Every message is `{"type": string, ...}`. On connect the server sends a `snapsho
 - Single page, no router needed. Three areas:
   1. **Header / recorder bar**: Start / Stop / Split now buttons, state badge, engine + source + mic selectors (disabled while recording), current segment start and a countdown to `next_boundary_at`, mic and system level meters (smooth, dB scale -60..0), connection indicator (live / reconnecting).
   2. **Live panel**: partial text per source (greyed), finalized lines for the current segment with timestamp, speaker label and text. Auto-scroll unless the user scrolled up ("Jump to live" button).
-  3. **Timeline / meetings list** grouped by day: each meeting is a card showing title (inline rename), time range, segment chips (with status, line count, continuation verdict + reason tooltip), notes status. Checkbox select + **Merge selected**, **Split** on merged meetings, **Regenerate notes**. Clicking a meeting opens a detail drawer with tabs Notes (rendered Markdown) / Transcript.
+  3. **Timeline / meetings list** grouped by day: each meeting is a card showing title (inline rename), time range, segment chips (with status, line count, continuation verdict + reason tooltip), notes status. Checkbox select + **Merge selected**, **Split** on merged meetings, **Regenerate notes**, **Delete selected**. Meetings tagged empty show an **Empty** badge, and the **Empty (n)** button filters the list to them, with **Select all**. Clicking a meeting opens a detail drawer with tabs Notes (rendered Markdown) / Transcript.
   4. **Side tabs**: **Speakers** (list, ▶ play sample via `<audio>`, name input, merge, forget with confirm dialog), **Health** (all `Health` fields, warnings highlighted, helper restarts, recent activity log, jobs list).
 - State management: one reducer fed by WS messages, with upserts keyed by id. The UI must stay responsive all day: cap live lines at 300 and activity at 100, and throttle meter rendering with `requestAnimationFrame`.
 - Plain CSS (CSS variables, light and dark via `prefers-color-scheme`). Dependencies: react, react-dom, react-markdown only (+ dev: vite, typescript, @vitejs/plugin-react, vitest, @testing-library/react, jsdom).
 - `vite.config.ts`: `build.outDir = "../src/voice_notes/web/static"`, `emptyOutDir: true`; dev proxy for `/api` and `/ws` (ws: true) to `http://127.0.0.1:8765`.
-- Add `data-testid` attributes for e2e tests: `start-btn`, `stop-btn`, `split-btn`, `recorder-state`, `level-mic`, `level-system`, `live-lines`, `live-line`, `partial-mic`, `partial-system`, `meeting-card`, `meeting-select`, `merge-btn`, `split-meeting-btn`, `refine-btn`, `notes-status`, `segment-chip`, `conn-status`, `health-panel`, `speaker-row`.
+- Add `data-testid` attributes for e2e tests: `start-btn`, `stop-btn`, `split-btn`, `recorder-state`, `level-mic`, `level-system`, `live-lines`, `live-line`, `partial-mic`, `partial-system`, `meeting-card`, `meeting-select`, `merge-btn`, `split-meeting-btn`, `refine-btn`, `notes-status`, `empty-badge`, `empty-filter`, `select-empty`, `delete-selected-btn`, `segment-chip`, `conn-status`, `health-panel`, `speaker-row`.

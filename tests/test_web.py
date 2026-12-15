@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 
 from voice_notes.web import app as web_app
 from voice_notes.web.hub import Client, Hub
+from voice_notes.web import jobs as web_jobs
 from voice_notes.web.jobs import fake_verdict, parse_verdict
 from voice_notes.web.recorder import next_boundary
 from voice_notes.web.store import Store
@@ -326,6 +327,89 @@ def test_delete_lines_marks_notes_stale_and_regenerate_clears_it(serve, tmp_path
     wait_for(lambda: server.store.meetings[meeting["id"]]["notes_stale"] is False
              and server.store.meetings[meeting["id"]]["notes_status"] == "done", message="regenerated notes")
     assert "Remove this noise." not in (root / segment_id / "notes.md").read_text()
+
+
+def notes_done(server, client, meeting_id):
+    client.post(f"/api/meetings/{meeting_id}/refine")
+    return wait_for(lambda: (m := server.store.meetings[meeting_id])["notes_status"] in ("done", "skipped") and m,
+                    message="notes")
+
+
+def test_notes_name_default_meetings_only(serve, tmp_path):
+    root = tmp_path / "meetings"
+    write_segment(root, "2026-11-24_10-00-00", ["Planning the autumn roadmap together."])
+    write_segment(root, "2026-11-24_11-00-00", ["Reviewing the budget."])
+    server, client = serve()
+    first, second = sorted(client.get("/api/snapshot").json()["meetings"], key=lambda m: m["started_at"])
+    assert first["title"] == "Meeting 10:00"
+    client.patch(f"/api/meetings/{second['id']}", json={"title": "My own name"})
+    named = notes_done(server, client, first["id"])
+    assert named["title"] == "Planning the autumn roadmap" and named["tag"] is None
+    assert notes_done(server, client, second["id"])["title"] == "My own name"
+
+
+def test_silent_filler_and_meaningless_meetings_are_tagged(serve, tmp_path):
+    root = tmp_path / "meetings"
+    write_segment(root, "2026-11-24_10-00-00", [])
+    write_segment(root, "2026-11-24_11-00-00", ["Um, yeah.", "[BLANK_AUDIO]", "Okay."])
+    write_segment(root, "2026-11-24_12-00-00", ["Gibberish lamp seven of."])
+    write_segment(root, "2026-11-24_13-00-00", ["The launch moves to Friday."])
+    server, client = serve()
+    silent, filler, noise, real = sorted(client.get("/api/snapshot").json()["meetings"], key=lambda m: m["started_at"])
+    assert silent["tag"] == "empty" and filler["tag"] is None
+    filler = notes_done(server, client, filler["id"])
+    assert filler["tag"] == "empty" and filler["notes_status"] == "skipped"
+    noise = notes_done(server, client, noise["id"])
+    assert noise["tag"] == "empty" and noise["notes_status"] == "done" and noise["title"] == "Meeting 12:00"
+    # Merging with a real meeting clears the tag; deleting every line sets it.
+    merged = client.post("/api/meetings/merge", json={"meeting_ids": [silent["id"], real["id"]]}).json()
+    assert merged["tag"] is None
+    wait_for(lambda: server.store.meetings[merged["id"]]["notes_status"] == "done", message="merged notes")
+    assert server.store.meetings[merged["id"]]["tag"] is None
+    line = {"segment_id": "2026-11-24_13-00-00", "source": "mic", "id": "r1-u0"}
+    result = client.post(f"/api/meetings/{merged['id']}/lines/delete", json={"lines": [line]}).json()
+    assert result["meeting"]["tag"] == "empty"
+
+
+def test_silent_meetings_indexed_before_tags_are_tagged_on_start(serve, tmp_path):
+    root = tmp_path / "meetings"
+    write_segment(root, "2026-11-24_10-00-00", [])
+    store = Store(root)
+    store.import_folders()
+    for meeting in store.meetings.values():
+        del meeting["tag"]
+    store.save_index()
+    _, client = serve()
+    assert client.get("/api/snapshot").json()["meetings"][0]["tag"] == "empty"
+
+
+@pytest.mark.parametrize("reply, title", [
+    ('{"meaningful": true, "title": "Roadmap sync"}', "Roadmap sync"), ("not json", "Renamed meanwhile"),
+    (RuntimeError("offline"), "Renamed meanwhile")])
+def test_naming_respects_renames_and_never_loses_notes(serve, tmp_path, monkeypatch, reply, title):
+    write_segment(tmp_path / "meetings", "2026-11-24_10-00-00", ["Planning the roadmap."])
+    server, client = serve(fake_llm=False)
+    meeting = next(iter(server.store.meetings.values()))
+
+    async def refine(*args, **kwargs):
+        return "# Notes\n"
+
+    async def ask(text, model, system=None):
+        if title == "Renamed meanwhile":
+            meeting["title"] = title
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+    monkeypatch.setattr(web_jobs, "refine", refine)
+    monkeypatch.setattr(web_jobs, "ask_haiku", ask)
+    result = notes_done(server, client, meeting["id"])
+    assert result["notes_status"] == "done" and result["title"] == title and result["tag"] is None
+
+
+def test_favicon_is_served(serve):
+    _, client = serve()
+    response = client.get("/favicon.svg")
+    assert response.headers["content-type"].startswith("image/svg+xml") and "<svg" in response.text
 
 
 def test_delete_meeting_moves_folders_to_trash(serve, tmp_path):

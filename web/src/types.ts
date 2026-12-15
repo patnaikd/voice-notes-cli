@@ -36,6 +36,8 @@ export interface Meeting {
   notes_stale?: boolean;
   merged_by: null | "user" | "auto";
   auto_merge_reason: string | null;
+  /** "empty": no speech, or nothing meaningful in the transcript, so it is probably safe to delete. */
+  tag?: null | "empty";
 }
 
 export type Source = "mic" | "system";
