@@ -83,6 +83,15 @@ export const MeetingCard = memo(
             <div className="card-title-row">
               <TitleEditor meeting={meeting} disabled={placeholder} />
               {isLive && <span className="badge badge-rec">Live</span>}
+              {meeting.tag === "empty" && (
+                <span
+                  className="badge badge-empty"
+                  data-testid="empty-badge"
+                  title={lines === 0 ? "No speech was recorded" : "Nothing meaningful was found in the transcript"}
+                >
+                  Empty
+                </span>
+              )}
               {meeting.merged_by && (
                 <span
                   className={`badge badge-merge badge-merge-${meeting.merged_by}`}
@@ -112,7 +121,7 @@ export const MeetingCard = memo(
                 : (meeting.notes_error ?? undefined)
             }
           >
-            {meeting.notes_stale ? "Notes outdated" : (NOTES_LABEL[meeting.notes_status] ?? meeting.notes_status)}
+            {meeting.notes_stale ? "Notes outdated" : meeting.notes_status === "skipped" && lines > 0 ? "No notes" : (NOTES_LABEL[meeting.notes_status] ?? meeting.notes_status)}
           </span>
         </div>
         <div className="chips">

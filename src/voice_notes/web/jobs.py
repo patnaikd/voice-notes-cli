@@ -6,6 +6,8 @@ import re
 import secrets
 import time
 
+from ..describe import (DESCRIBE_PROMPT, describe_request, fake_description, has_content, is_default_title,
+                        parse_description)
 from ..refine import ask_haiku, refine
 from ..session import atomic_write
 from .store import OPEN, iso
@@ -169,11 +171,20 @@ class JobQueue:
             job["error"] = "Discarded: recording is still in progress"
             return
         if not any(s["status"] == "closed" and s["line_count"] for s in segments):
-            server.update_meeting(meeting, notes_status="skipped", notes_error=None)
+            server.update_meeting(meeting, notes_status="skipped", notes_error=None,
+                                  tag="empty" if store.is_silent(meeting) else None)
             return
         signature = list(meeting["segment_ids"])
         server.update_meeting(meeting, notes_status="running", notes_error=None)
         transcript, texts = await asyncio.to_thread(store.meeting_transcript, meeting, server.registry)
+        if not has_content(texts):
+            # Only filler or noise: nothing for Claude to summarize. Notes from before lines were deleted are kept.
+            current = store.meetings.get(meeting["id"])
+            if current is None or current["segment_ids"] != signature:
+                job["error"] = "Discarded: the meeting changed while notes were generated"
+                return
+            server.update_meeting(current, notes_status="skipped", notes_error=None, tag="empty")
+            return
         directory = store.notes_dir(meeting)
         directory.mkdir(parents=True, exist_ok=True)
         if len(signature) > 1:
@@ -183,12 +194,27 @@ class JobQueue:
             notes = "# Notes\n\n## Summary\n" + " ".join(texts)[:200] + "\n"
         else:
             notes = await refine(transcript, store.settings["model"], directory, progress=lambda event: None)
+        description = await self._describe(notes, transcript, texts)
         current = store.meetings.get(meeting["id"])
         if current is None or current["segment_ids"] != signature:
             job["error"] = "Discarded: the meeting changed while notes were generated"
             return
         await asyncio.to_thread(atomic_write, directory / "notes.md", notes)
-        server.update_meeting(current, notes_status="done", notes_error=None, notes_stale=False)
+        fields = {"tag": None if description["meaningful"] else "empty"}
+        # Checked now, not before the request: the user may have renamed the meeting meanwhile.
+        if description["meaningful"] and description["title"] and is_default_title(current["title"]):
+            fields["title"] = description["title"]
+        server.update_meeting(current, notes_status="done", notes_error=None, notes_stale=False, **fields)
+
+    async def _describe(self, notes: str, transcript: str, texts: list[str]) -> dict:
+        """A name for the meeting and whether it is worth keeping. Best effort: a failure never loses the notes."""
+        if self.server.config.fake_llm:
+            return fake_description(texts)
+        try:
+            return parse_description(await self._ask(describe_request(notes, transcript), DESCRIBE_PROMPT))
+        except (RuntimeError, ValueError, KeyError, OSError) as error:
+            log.warning("Could not name the meeting: %s", error)
+            return {"meaningful": True, "title": None}
 
     # Continuation
 

@@ -59,7 +59,7 @@ def nest_markdown(text: str, top: int = 3) -> str:
 
 
 NOTES_MISSING = {"none": "No notes yet.", "queued": "Notes are queued.", "running": "Notes are being written.",
-                 "skipped": "No speech, so no notes.", "failed": "Notes failed."}
+                 "skipped": "No meaningful speech, so no notes.", "failed": "Notes failed."}
 
 
 def validate_settings(changes: dict, current: dict) -> dict:
@@ -219,7 +219,7 @@ class Store:
         meeting = {"id": meeting_id, "title": title or "Meeting " + clock(epoch(segment["started_at"])),
                    "segment_ids": [segment["id"]], "started_at": segment["started_at"], "ended_at": segment["ended_at"],
                    "notes_status": "none", "notes_error": None, "notes_stale": False,
-                   "merged_by": None, "auto_merge_reason": None}
+                   "merged_by": None, "auto_merge_reason": None, "tag": None}
         self.meetings[meeting_id] = meeting
         segment["meeting_id"] = meeting_id
         return meeting
@@ -244,7 +244,7 @@ class Store:
             for segment_id in meeting["segment_ids"]:
                 self.segments[segment_id]["meeting_id"] = keep["id"]
             del self.meetings[meeting["id"]]
-        keep.update(merged_by=merged_by, auto_merge_reason=reason)
+        keep.update(merged_by=merged_by, auto_merge_reason=reason, tag=None)  # the notes job tags it again
         self.refresh_meeting(keep)
         return keep, [m["id"] for m in removed]
 
@@ -253,7 +253,7 @@ class Store:
         if len(meeting["segment_ids"]) < 2:
             raise ValueError("Only a merged meeting can be split")
         first, *rest = meeting["segment_ids"]
-        meeting.update(segment_ids=[first], merged_by=None, auto_merge_reason=None)
+        meeting.update(segment_ids=[first], merged_by=None, auto_merge_reason=None, tag=None)
         result = [self.refresh_meeting(meeting)]
         for segment_id in rest:
             result.append(self.refresh_meeting(self.new_meeting(self.segments[segment_id])))
@@ -304,6 +304,10 @@ class Store:
                     reason = f"Notes failed: {meeting['notes_error']}"
                 rows += [f"*{reason}*", ""]
         return "\n".join(rows).rstrip() + "\n"
+
+    def is_silent(self, meeting: dict) -> bool:
+        """Every segment finished without a single line of speech (a failed segment may still hold some)."""
+        return all(self.segments[i]["status"] == "empty" for i in meeting["segment_ids"])
 
     # Transcripts
 
@@ -391,6 +395,7 @@ class Store:
             meeting = self.new_meeting(segment, title)
             meeting["notes_status"] = ("done" if (directory / "notes.md").exists()
                                        else "skipped" if segment["status"] == "empty" else "none")
+            meeting["tag"] = "empty" if segment["status"] == "empty" else None
             imported.append(segment["id"])
         return imported
 

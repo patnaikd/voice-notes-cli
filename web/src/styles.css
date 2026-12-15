@@ -387,6 +387,22 @@ select:disabled {
   background: var(--rec-soft);
   color: var(--rec);
 }
+.badge-empty {
+  background: var(--warn-soft);
+  color: var(--warn);
+  cursor: help;
+}
+.btn[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.delete-list {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  max-height: 30vh;
+  overflow-y: auto;
+}
 .badge-merge-auto {
   background: var(--accent-soft);
   color: var(--accent);

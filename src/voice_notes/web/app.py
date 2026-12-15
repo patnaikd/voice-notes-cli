@@ -170,6 +170,8 @@ class Server:
         for meeting in store.meetings.values():
             if meeting["notes_status"] == "running":
                 meeting["notes_status"] = "queued"
+            if "tag" not in meeting:  # indexed before meetings had tags
+                meeting["tag"] = "empty" if store.is_silent(meeting) else None
         store.save_index()
         self.jobs.start()
         for coro, name in ((self.health.monitor(), "health monitor"), (self.health.measure_lag(), "lag monitor"),
@@ -219,7 +221,8 @@ class Server:
         if any(s["status"] in OPEN for s in segments):
             return None  # queued when the last segment closes
         if not any(s["status"] == "closed" and s["line_count"] for s in segments):
-            self.update_meeting(meeting, notes_status="skipped", notes_error=None)
+            self.update_meeting(meeting, notes_status="skipped", notes_error=None,
+                                tag="empty" if self.store.is_silent(meeting) else None)
             return None
         job = self.jobs.enqueue("notes", meeting["id"])
         self.update_meeting(meeting, notes_status="queued", notes_error=None)
@@ -489,7 +492,8 @@ def create_app(server: Server) -> FastAPI:
         for segment in segments:
             server.hub.broadcast("segment", segment=segment)
         # Existing notes no longer match the transcript; the user regenerates them when ready.
-        server.update_meeting(meeting, notes_stale=meeting["notes_status"] in ("done", "failed"))
+        server.update_meeting(meeting, notes_stale=meeting["notes_status"] in ("done", "failed"),
+                              tag="empty" if store.is_silent(meeting) else meeting.get("tag"))
         return {"meeting": meeting, "segments": [store.segments[i] for i in meeting["segment_ids"]]}
 
     @app.get("/api/export/day/{day}")

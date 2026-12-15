@@ -183,6 +183,41 @@ describe("App", () => {
     expect(screen.getAllByTestId("meeting-card").map((c) => c.textContent)).toEqual([expect.stringContaining("Review")]);
   });
 
+  it("filters empty meetings and deletes the selected ones together", async () => {
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) =>
+      init?.method === "DELETE"
+        ? jsonResponse({ deleted: url.split("/").pop(), trash: "/x" })
+        : jsonResponse({ detail: "not found" }, 404),
+    );
+    renderWith({
+      segments: ["1", "2", "3", "4"].map((n) => seg(`s${n}`, { meeting_id: `m${n}` })),
+      meetings: [
+        meeting("m1", { segment_ids: ["s1"], title: "Budget review" }),
+        meeting("m2", { segment_ids: ["s2"], title: "Noise A", tag: "empty" }),
+        meeting("m3", { segment_ids: ["s3"], title: "Noise B", tag: "empty" }),
+        meeting("m4", { segment_ids: ["s4"], title: "Keep me", tag: "empty" }),
+      ],
+    });
+    expect(screen.getAllByTestId("empty-badge")).toHaveLength(3);
+    // A meeting selected before filtering must not be deleted while it is hidden.
+    fireEvent.click(screen.getByLabelText("Select Budget review"));
+    fireEvent.click(screen.getByTestId("empty-filter"));
+    expect(screen.getAllByTestId("meeting-card")).toHaveLength(3);
+    expect(screen.queryByTestId("delete-selected-btn")).toBeNull();
+    fireEvent.click(screen.getByTestId("select-empty"));
+    fireEvent.click(screen.getByLabelText("Select Keep me"));
+    fireEvent.click(screen.getByTestId("delete-selected-btn"));
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("confirm-btn"));
+    });
+    const deleted = fetchMock.mock.calls.filter(([, init]) => init?.method === "DELETE").map(([url]) => url);
+    expect(deleted.sort()).toEqual(["/api/meetings/m2", "/api/meetings/m3"]);
+    expect(screen.getAllByTestId("meeting-card")).toHaveLength(1);
+    expect(screen.getByText("Keep me")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("empty-filter"));
+    expect(screen.getAllByTestId("meeting-card")).toHaveLength(2);
+  });
+
   it("offers a Markdown export for each day of meetings", () => {
     renderWith({
       segments: [seg("s1", { meeting_id: "m1", started_at: "2026-11-24T09:00:00-08:00" })],
