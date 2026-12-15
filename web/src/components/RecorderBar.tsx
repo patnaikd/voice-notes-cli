@@ -215,12 +215,7 @@ const SegmentInfo = memo(function SegmentInfo() {
     <div className="seginfo">
       <span className="seginfo-label">Segment</span>
       <span className="seginfo-value tabular">{fmtTime(started)}</span>
-      {boundary && (
-        <>
-          <span className="seginfo-label">· next in</span>
-          <Countdown to={boundary} />
-        </>
-      )}
+      {boundary && <Countdown to={boundary} />}
     </div>
   );
 });
@@ -233,10 +228,24 @@ function Countdown({ to }: { to: string }) {
     return () => clearInterval(t);
   }, []);
   const remaining = Number.isNaN(target) ? 0 : (target - now) / 1000;
+  if (remaining <= 0) {
+    return (
+      <span
+        className="seginfo-label"
+        data-testid="segment-countdown"
+        title={`Due at ${fmtTime(to)}; the segment is split when nobody is talking`}
+      >
+        · splits at the next pause
+      </span>
+    );
+  }
   return (
-    <span className="seginfo-value tabular" data-testid="segment-countdown" title={`Boundary at ${fmtTime(to)}`}>
-      {fmtDuration(remaining)}
-    </span>
+    <>
+      <span className="seginfo-label">· next in</span>
+      <span className="seginfo-value tabular" data-testid="segment-countdown" title={`Boundary at ${fmtTime(to)}`}>
+        {fmtDuration(remaining)}
+      </span>
+    </>
   );
 }
 

@@ -45,6 +45,9 @@ class Config:
     speakers_dir: Path | None = None
     segment_seconds: float | None = None  # test override of settings.segment_minutes
     grace_seconds: float | None = None  # default: min(20 s, half a segment)
+    # Quiet time that counts as a pause at a boundary. Text arrives up to about 3 s after it is spoken,
+    # so 6 s without words is a real pause of about 3 s.
+    split_pause: float = 6.0
     stall_seconds: float = 60.0
     kill_timeout: float = 10.0
     stop_grace: float = 20.0
