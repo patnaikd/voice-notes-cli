@@ -35,6 +35,7 @@ uv run voice-notes service install|uninstall|status   # launchd agent with KeepA
 - Each finalized `segment` event from the helper is routed to the recording segment whose wall-clock window contains `origin + start`. Its id is rewritten to `f"r{r}-{id}"` so ids stay unique across helper restarts. Times in the segment journal are rewritten to be **relative to that segment's start** (`origin + t - segment_start_wall`, clamped at 0). Later events with the same id (speaker revisions) go to the segment that received the first version (keep a bounded id→segment map, drop entries for closed segments). Revisions of a line whose segment has already closed are dropped (a bounded set of closed ids is remembered), never re-routed into the current segment.
 - After a boundary, the previous segment stays open for a **grace period** (default `min(20 s, half a segment)`) to receive late finalizations, then closes. Close = render `transcript.md`, set status, enqueue LLM jobs.
 - Boundaries use elapsed seconds since local midnight (resolved with `mktime`, so DST days work) and are capped at the next local midnight. With the default 30 minutes they fall on wall-clock `:00`/`:30` on every day, including DST change days.
+- A boundary never cuts through speech. After it passes, the recorder waits until no words have been recognized for 6 s (recognition runs up to about 3 s behind, so this is a real pause of about 3 s), then splits at the boundary if it was quiet, or at the end of the words that ran past it. The split is therefore made a few seconds late but placed at the right time. Nonstop speech is cut after half a segment. **Split now** is immediate and cancels a pending wait. Later boundaries stay on the clock.
 - Segment journal format is unchanged from the CLI (`events.jsonl` + `meeting.json` + `transcript.md` + `notes*.md`), so `voice-notes refine` still works on a segment folder. `meeting.json` gets extra keys: `"segment_start"`, `"segment_end"` (ISO 8601 with offset), `"kind": "segment"`.
 - Level events: coalesce and broadcast at most 10 per second. Partial events: broadcast at most 5 per second per source (latest wins). Never journal levels or partials.
 
@@ -106,7 +107,7 @@ interface Recorder {
   state: RecorderState;
   segment_id: string | null;
   segment_started_at: string | null;
-  next_boundary_at: string | null;   // ISO; UI shows a countdown
+  next_boundary_at: string | null;   // ISO; UI shows a countdown, then "splits at the next pause"
   engine: string; source: string; mic: string | null;
   helper_run: number;
   helper_restarts: number;

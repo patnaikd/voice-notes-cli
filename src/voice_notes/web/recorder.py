@@ -57,7 +57,8 @@ class Recorder:
         self.live: deque[dict] = deque(maxlen=300)
         self.levels: dict = {}
         self.partials: dict[str, dict] = {}
-        self.last_speech = time.monotonic()
+        self.last_speech = time.monotonic()  # when speech was last reported
+        self.spoken_until = 0.0  # wall-clock end of the latest recognized words
         self.next_boundary: float | None = None
         self.memory_restart = False
         self.dirty: set[str] = set()
@@ -208,7 +209,35 @@ class Recorder:
             # Short sleeps follow the wall clock, which keeps running while the Mac sleeps.
             while (remaining := boundary - time.time()) > 0:
                 await asyncio.sleep(min(remaining, 1.0))
-            self._roll(boundary)
+            if (at := await self._pause_after(boundary)) is not None:
+                self._roll(at)
+
+    async def _pause_after(self, boundary: float) -> float | None:
+        """Wait until nobody is talking and return where to split: the boundary itself if it was quiet, else the
+        start of the first pause after it. Words are recognized a few seconds late, so the split is placed back
+        in time once the pause is certain. Nonstop speech is cut after half a segment. None: the segment was
+        already split by hand."""
+        segment, length = self.current, self.segment_seconds()
+        pause, limit = min(self.server.config.split_pause, length / 4), boundary + length / 2
+        while self.current is segment:
+            now = time.time()
+            # Text still arriving means recognition is behind, whatever its timestamps say.
+            caught_up = time.monotonic() - self.last_speech >= pause / 2
+            if caught_up and now - max(boundary, self.spoken_until) >= pause:
+                return boundary if self.spoken_until <= boundary else self.spoken_until
+            if now >= limit:
+                log.info("No pause within %.0f s of the segment boundary; splitting during speech", length / 2)
+                return now
+            await asyncio.sleep(min(0.25, pause / 4))
+        return None
+
+    def _heard(self, event: dict, origin: float | None):
+        """Note recognized words, partial or final, so a segment is not split in the middle of them."""
+        self.last_speech = time.monotonic()
+        if event.get("text", "").strip():
+            now = time.time()
+            end = origin + event["end"] if origin is not None and "end" in event else now
+            self.spoken_until = max(self.spoken_until, min(end, now))
 
     async def _close(self, segment: OpenSegment, end: float):
         if segment.closed:
@@ -257,7 +286,7 @@ class Recorder:
             self.levels[event.get("source", "mic")] = {"rms": event.get("rms", 0), "peak": event.get("peak", 0)}
             return
         if kind == "partial":
-            self.last_speech = time.monotonic()
+            self._heard(event, origin)
             self.partials[event["source"]] = {"source": event["source"], "text": event.get("text", ""),
                                               "speaker": None}
             return
@@ -302,7 +331,7 @@ class Recorder:
             target.line_ids.discard(line["id"])
         target.record["line_count"] = len(target.line_ids)
         self.dirty.add(target.id)
-        self.last_speech = time.monotonic()
+        self._heard(event, origin)
         payload = line_payload(target.id, line, target.start, self.server.registry)
         if target is self.current:
             for index, existing in enumerate(self.live):

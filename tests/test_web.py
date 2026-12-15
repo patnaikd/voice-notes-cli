@@ -168,6 +168,70 @@ def test_revision_for_a_closed_segment_is_not_duplicated(tmp_path):
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("talking", [False, True])
+def test_boundary_waits_for_a_pause(tmp_path, talking):
+    async def scenario():
+        server = web_app.Server(make_config(tmp_path, grace_seconds=60, split_pause=0.4))
+        recorder, store = server.recorder, server.store
+        t0 = time.time() - 100
+        recorder._open_segment(t0)
+        first, boundary = recorder.current, time.time()
+
+        def say(kind, number, start, end):
+            recorder._on_event({"type": kind, "source": "mic", "id": f"u{number}", "start": start - t0,
+                                "end": end - t0, "text": f"Sentence {number}."}, 1, t0)
+        say("segment", 1, boundary - 5, boundary - 2)
+        waiting = asyncio.create_task(recorder._pause_after(boundary))
+        spoken = boundary
+        if talking:
+            for _ in range(6):  # longer than the pause: each update postpones the split
+                await asyncio.sleep(0.15)
+                spoken = time.time()
+                say("partial", 2, boundary - 1, spoken)
+                assert not waiting.done()
+        at = await asyncio.wait_for(waiting, 5)
+        assert at == pytest.approx(spoken, abs=0.01) and time.time() - at >= 0.4
+        recorder._roll(at)
+        # The sentence that crossed the boundary is finalized late and stays whole in the first segment.
+        say("segment", 2, boundary - 1, spoken)
+        say("segment", 3, at + 0.1, at + 0.3)
+        assert first.line_ids == {"r1-u1", "r1-u2"} and recorder.current.line_ids == {"r1-u3"}
+        for segment in list(recorder.open):
+            await recorder._close(segment, segment.end or time.time())
+        await server.jobs.close()
+    asyncio.run(scenario())
+
+
+def test_boundary_wait_ends_on_nonstop_speech_lag_or_manual_split(tmp_path):
+    async def scenario():
+        server = web_app.Server(make_config(tmp_path, grace_seconds=60, segment_seconds=2, split_pause=0.4))
+        recorder = server.recorder
+        t0 = time.time() - 100
+        recorder._open_segment(t0)
+
+        async def talk(delay=0.0):
+            while True:
+                now = time.time()
+                recorder._on_event({"type": "partial", "source": "system", "start": 0, "end": now - delay - t0,
+                                    "text": "And another thing"}, 1, t0)
+                await asyncio.sleep(0.05)
+        for delay in (0, 10):  # recognition that is 10 s behind still counts as talking
+            boundary = time.time()
+            talker = asyncio.create_task(talk(delay))
+            at = await asyncio.wait_for(recorder._pause_after(boundary), 5)
+            assert at - boundary == pytest.approx(1.0, abs=0.4)  # half of the 2 s segment
+            if delay:
+                waiting = asyncio.create_task(recorder._pause_after(time.time()))
+                await asyncio.sleep(0.1)
+                recorder._roll(time.time())
+                assert await asyncio.wait_for(waiting, 1) is None
+            talker.cancel()
+        for segment in list(recorder.open):
+            await recorder._close(segment, segment.end or time.time())
+        await server.jobs.close()
+    asyncio.run(scenario())
+
+
 # End-to-end with the fake helper
 
 

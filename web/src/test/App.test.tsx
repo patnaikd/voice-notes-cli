@@ -218,6 +218,21 @@ describe("App", () => {
     expect(screen.getAllByTestId("meeting-card")).toHaveLength(2);
   });
 
+  it("says the split waits for a pause once the boundary has passed", () => {
+    const at = (ms: number) => ({
+      recorder: {
+        ...snapshot().recorder,
+        state: "recording",
+        segment_started_at: "2026-11-25T15:00:00-08:00",
+        next_boundary_at: new Date(Date.now() + ms).toISOString(),
+      },
+    });
+    const store = renderWith(at(60_000));
+    expect(screen.getByText("· next in")).toBeTruthy();
+    act(() => store.dispatch({ type: "snapshot", ...snapshot(at(-5_000) as object) }));
+    expect(screen.getByTestId("segment-countdown").textContent).toContain("splits at the next pause");
+  });
+
   it("offers a Markdown export for each day of meetings", () => {
     renderWith({
       segments: [seg("s1", { meeting_id: "m1", started_at: "2026-11-24T09:00:00-08:00" })],
