@@ -157,6 +157,7 @@ class Server:
     async def startup(self):
         store = self.store
         imported = await asyncio.to_thread(store.import_folders, self.registry)
+        await asyncio.to_thread(store.index_last_spoken)
         if imported:
             self.activity("info", f"Imported {len(imported)} existing recording(s) into the index")
         recovered = [s for s in store.ordered_segments() if s["status"] in OPEN]
@@ -278,6 +279,28 @@ class Server:
                 self.enqueue_notes(meeting)
         return meetings
 
+    def split_meeting_at(self, meeting_id: str, line: dict, regenerate_notes: bool) -> list[dict]:
+        """Make `line` the start of a new meeting, and write notes for both parts again if asked to."""
+        store = self.store
+        if store.segments.get(line["segment_id"], {}).get("status") in OPEN:
+            raise RuntimeError("This part can be split once the segment has finished recording")
+        waiting = any(job["kind"] == "notes" and job["target"] == meeting_id and job["status"] == "queued"
+                      for job in self.jobs.jobs)
+        parts = store.split_at(meeting_id, line["segment_id"], line["source"], line["id"], self.registry)
+        store.save_index()
+        # The new meeting first: its segments then never refer to a meeting the browser does not know.
+        for meeting in reversed(parts):
+            self.hub.broadcast("meeting", meeting=meeting)
+            for segment_id in meeting["segment_ids"]:
+                self.hub.broadcast("segment", segment=store.segments[segment_id])
+        for meeting in parts:
+            # Notes that were already queued for the meeting are still written, now for its first part.
+            if regenerate_notes or (waiting and meeting["id"] == meeting_id):
+                self.enqueue_notes(meeting)
+        self.speakers_changed()
+        self.activity("info", f"Split “{parts[0]['title']}”: “{parts[1]['title']}” is now a separate meeting")
+        return list(parts)
+
     async def delete_meeting(self, meeting_id: str) -> Path:
         meeting = self.store.meetings[meeting_id]
         if any(self.store.segments[i]["status"] in OPEN for i in meeting["segment_ids"]):
@@ -290,6 +313,7 @@ class Server:
         trash = await asyncio.to_thread(self.store.trash_folders, meeting_id, segment_ids)
         self.store.forget_meeting(meeting_id, segment_ids)
         self.store.save_index()
+        self.speakers_changed()
         # Meeting first: an open detail view then stops refetching before its segments vanish.
         self.hub.broadcast("meeting_removed", id=meeting_id)
         for segment_id in segment_ids:
@@ -300,16 +324,35 @@ class Server:
     # Views
 
     def speakers_payload(self) -> list[dict]:
-        return [{"id": s["id"], "name": s["name"], "display_name": self.registry.display_name(s["id"]),
-                 "sample_seconds": s["sample_seconds"], "created_at": s["created_at"], "has_sample": s["has_sample"]}
-                for s in self.registry.list()]
+        """Speakers, the one who spoke last first. A voice without transcript lines counts from its enrollment."""
+        spoken = self.store.voices_last_spoken()
 
-    def speakers_changed(self):
-        if self._speakers_timer is None:  # debounce bursts of enrollment events
-            def send():
-                self._speakers_timer = None
-                self.hub.broadcast("speakers", speakers=self.speakers_payload())
-            self._speakers_timer = asyncio.get_running_loop().call_later(1.0, send)
+        def voice(v: dict) -> dict:
+            return {**{key: v[key] for key in ("id", "name", "sample_seconds", "created_at", "has_sample", "has_profile")},
+                    "last_spoken_at": spoken.get(v["id"])}
+
+        def time_of(v: dict) -> float:
+            return epoch(v["last_spoken_at"] or v["created_at"] or iso(0))
+        speakers = []
+        for speaker in self.registry.list():
+            voices = [voice(v) for v in speaker["voices"]]
+            speakers.append({**voices[0], "display_name": self.registry.display_name(speaker["id"]), "voices": voices,
+                             "last_spoken_at": max((v["last_spoken_at"] for v in voices if v["last_spoken_at"]),
+                                                   key=epoch, default=None)})
+        return sorted(speakers, key=lambda s: max(map(time_of, s["voices"])), reverse=True)
+
+    def speakers_changed(self, delay: float = 1.0):
+        """Broadcast the speakers soon, together with other changes until then; the earliest request wins."""
+        loop = asyncio.get_running_loop()
+        if self._speakers_timer is not None:
+            if self._speakers_timer.when() <= loop.time() + delay:
+                return
+            self._speakers_timer.cancel()
+
+        def send():
+            self._speakers_timer = None
+            self.hub.broadcast("speakers", speakers=self.speakers_payload())
+        self._speakers_timer = loop.call_later(delay, send)
 
     def snapshot(self) -> dict:
         store = self.store
@@ -453,10 +496,22 @@ def create_app(server: Server) -> FastAPI:
         return server.merge_meetings(ids, "user")
 
     @app.post("/api/meetings/{meeting_id}/split")
-    async def split_meeting(meeting_id: str):
+    async def split_meeting(meeting_id: str, request: Request):
         meeting_or_404(meeting_id)
+        body = await json_body(request)
+        line, regenerate = body.get("at"), body.get("regenerate_notes")
         try:
-            return server.split_meeting(meeting_id)
+            if line is None:
+                return server.split_meeting(meeting_id)
+            if not isinstance(line, dict) or not all(isinstance(line.get(k), str) for k in ("segment_id", "source", "id")):
+                raise HTTPException(400, "at must be a {segment_id, source, id} object")
+            if not isinstance(regenerate, bool):
+                raise HTTPException(400, "regenerate_notes must be true or false")
+            return server.split_meeting_at(meeting_id, line, regenerate)
+        except KeyError as error:
+            raise HTTPException(404, error.args[0])
+        except RuntimeError as error:
+            raise HTTPException(409, str(error))
         except ValueError as error:
             raise HTTPException(400, str(error))
 
@@ -494,6 +549,7 @@ def create_app(server: Server) -> FastAPI:
         store.refresh_meeting(meeting)
         for segment in segments:
             server.hub.broadcast("segment", segment=segment)
+        server.speakers_changed()
         # Existing notes no longer match the transcript; the user regenerates them when ready.
         server.update_meeting(meeting, notes_stale=meeting["notes_status"] in ("done", "failed"),
                               tag="empty" if store.is_silent(meeting) else meeting.get("tag"))
@@ -547,6 +603,13 @@ def create_app(server: Server) -> FastAPI:
         target = registry_call(server.registry.merge, source, target)
         return await speakers_updated({target})
 
+    @app.post("/api/speakers/split")
+    async def split_speaker(request: Request):
+        voice = (await json_body(request)).get("voice")
+        if not isinstance(voice, str):
+            raise HTTPException(400, "voice is required")
+        return await speakers_updated(set(registry_call(server.registry.split, voice)))
+
     @app.post("/api/speakers/{speaker_id}/name")
     async def name_speaker(speaker_id: str, request: Request):
         name = (await json_body(request)).get("name")
@@ -555,8 +618,7 @@ def create_app(server: Server) -> FastAPI:
 
     @app.delete("/api/speakers/{speaker_id}")
     async def forget_speaker(speaker_id: str):
-        registry_call(server.registry.forget, speaker_id)
-        return await speakers_updated({speaker_id})
+        return await speakers_updated(set(registry_call(server.registry.forget, speaker_id)))
 
     @app.get("/api/speakers/{speaker_id}/sample.wav")
     async def speaker_sample(speaker_id: str):

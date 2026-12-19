@@ -117,7 +117,7 @@ export const MeetingCard = memo(
             data-status={meeting.notes_status}
             title={
               meeting.notes_stale
-                ? "Transcript lines were deleted after these notes were written; regenerate to update them"
+                ? "The transcript changed after these notes were written; regenerate to update them"
                 : (meeting.notes_error ?? undefined)
             }
           >

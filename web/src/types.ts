@@ -20,6 +20,8 @@ export interface Segment {
   engine: string;
   continuation: Continuation | null;
   error: string | null;
+  /** When each voice (by UUID) last spoke in this segment. */
+  last_spoken?: Record<string, string>;
 }
 
 export type NotesStatus = "none" | "queued" | "running" | "done" | "failed" | "skipped";
@@ -32,7 +34,7 @@ export interface Meeting {
   ended_at: string | null;
   notes_status: NotesStatus;
   notes_error: string | null;
-  /** Transcript lines were deleted after these notes were written. */
+  /** Transcript lines were deleted, or the meeting was split, after these notes were written. */
   notes_stale?: boolean;
   merged_by: null | "user" | "auto";
   auto_merge_reason: string | null;
@@ -54,13 +56,23 @@ export interface Line {
   speaker_uuid: string | null;
 }
 
-export interface Speaker {
+/** One enrolled voice. Merged voices keep the name they had as separate speakers. */
+export interface Voice {
   id: string;
   name: string | null;
-  display_name: string;
   sample_seconds: number;
   created_at: string;
   has_sample: boolean;
+  /** False for voices merged before voice profiles were kept; those are not recognized in new recordings. */
+  has_profile: boolean;
+  /** End of the last transcript line, or null when no transcript mentions the voice. */
+  last_spoken_at: string | null;
+}
+
+export interface Speaker extends Voice {
+  display_name: string;
+  /** The speaker's own voice first, then the voices merged into it. */
+  voices: Voice[];
 }
 
 export type RecorderState = "idle" | "starting" | "recording" | "stopping" | "restarting" | "error";

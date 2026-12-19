@@ -1169,6 +1169,10 @@ select:disabled {
 .speakers > p {
   margin: 0 0 10px;
 }
+.speaker-search {
+  width: 100%;
+  margin-bottom: 10px;
+}
 .speaker-list {
   list-style: none;
   margin: 0;
@@ -1206,6 +1210,18 @@ select:disabled {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.speaker-open {
+  display: block;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+.speaker-open:hover {
+  text-decoration: underline;
 }
 .speaker-name-form {
   display: flex;
@@ -1347,6 +1363,10 @@ select:disabled {
   color: var(--text-2);
   font-size: 13.5px;
 }
+.modal-body p {
+  margin: 0 0 8px;
+  overflow-wrap: anywhere;
+}
 .modal-actions {
   display: flex;
   justify-content: flex-end;
@@ -1482,18 +1502,24 @@ select:disabled {
   margin: 0 -14px;
 }
 .edit-line {
-  grid-template-columns: 18px var(--time-col) minmax(80px, 140px) 1fr 28px;
+  grid-template-columns: 18px var(--time-col) minmax(80px, 140px) 1fr 24px 24px;
   align-items: center;
 }
-.edit-line .line-delete {
-  visibility: hidden;
+.edit-line .line-action {
+  opacity: 0;
   width: 24px;
   height: 24px;
   color: var(--muted);
 }
-.edit-line:hover .line-delete,
-.edit-line .line-delete:focus-visible {
-  visibility: visible;
+.edit-line:hover .line-action,
+.edit-line .line-action:focus-visible {
+  opacity: 1;
+}
+.edit-line .line-action:disabled {
+  opacity: 0;
+}
+.edit-line:hover .line-action:disabled {
+  opacity: 0.35;
 }
 .edit-line .line-delete:hover:not(:disabled) {
   color: var(--err);
@@ -1508,13 +1534,13 @@ select:disabled {
 }
 @media (max-width: 760px) {
   .edit-line {
-    grid-template-columns: 18px 1fr 28px;
+    grid-template-columns: 18px 1fr 24px 24px;
   }
   .edit-line .line-time,
   .edit-line .speaker {
     grid-column: 2;
   }
-  .edit-line .line-delete {
-    visibility: visible;
+  .edit-line .line-action {
+    opacity: 1;
   }
 }

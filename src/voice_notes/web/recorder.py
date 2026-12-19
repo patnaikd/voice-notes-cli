@@ -331,6 +331,10 @@ class Recorder:
             target.line_ids.discard(line["id"])
         target.record["line_count"] = len(target.line_ids)
         self.dirty.add(target.id)
+        if line.get("speaker_uuid") and line["text"].strip():
+            # Replaced by exact values from the journal when the segment closes.
+            target.record.setdefault("last_spoken", {})[line["speaker_uuid"].lower()] = iso(target.start + line["end"])
+            self.server.speakers_changed(delay=10.0)
         self._heard(event, origin)
         payload = line_payload(target.id, line, target.start, self.server.registry)
         if target is self.current:

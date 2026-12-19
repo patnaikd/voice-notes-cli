@@ -1,4 +1,4 @@
-import type { Line, Meeting, Segment, Snapshot } from "../types";
+import type { Line, Meeting, Segment, Snapshot, Speaker, Voice } from "../types";
 
 export function seg(id: string, over: Partial<Segment> = {}): Segment {
   return {
@@ -43,6 +43,25 @@ export function line(id: string, over: Partial<Line> = {}): Line {
     speaker_uuid: null,
     ...over,
   };
+}
+
+export function voice(id: string, over: Partial<Voice> = {}): Voice {
+  return {
+    id,
+    name: null,
+    sample_seconds: 3,
+    created_at: "2026-11-25T10:00:00-08:00",
+    has_sample: true,
+    has_profile: true,
+    last_spoken_at: null,
+    ...over,
+  };
+}
+
+/** A speaker with its own voice plus `merged` ones. */
+export function speaker(id: string, over: Partial<Speaker> = {}, merged: Voice[] = []): Speaker {
+  const own = voice(id, over);
+  return { ...own, display_name: own.name ?? id.slice(0, 8), voices: [own, ...merged], ...over };
 }
 
 export function snapshot(over: Partial<Snapshot> = {}): Snapshot {

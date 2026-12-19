@@ -35,7 +35,7 @@ flowchart TD
 | `native/Sources/voice-notes-capture/Capture.swift` | Device selection, independent audio tracks, conversion, levels, Apple recognition, and file input |
 | `native/Sources/voice-notes-capture/FluidEngine.swift` | Per-track streaming recognition, diarization, and speaker matching for `--engine fluid` |
 | `native/Sources/voice-notes-capture/SpeakerRegistry.swift` | Speaker store: embeddings, UUIDs, 60 s samples, atomic writes |
-| `speakers.py` | Registry reads, naming, merging, deleting, and retroactive transcript re-rendering |
+| `speakers.py` | Registry reads, naming, merging, splitting, deleting, and retroactive transcript re-rendering |
 | `meter.py` | Terminal redraw thread and RMS/peak display |
 | `session.py` | Journal validation, latest-segment selection, Markdown rendering, atomic writes |
 | `refine.py` | Authentication checks, chunking, worker deadline, verified checkpoint reuse |
@@ -80,7 +80,7 @@ flowchart TD
 
 Each track owns its models and a worker task fed by an ordered queue; gaps are zero-filled so word times equal meeting time. Recognition emits sub-word tokens in batches that can end mid-word, so words are assembled only once the next word starts. The decoder stretches a word to the next word's start, so attribution and embeddings use at most 0.6 s per word. An utterance closes at a pause or sentence end once diarization has caught up with it, and is split wherever the diarizer's speaker slot changes. A run of at least 1.2 s is embedded and matched; shorter runs inherit the slot's last speaker. Matches of 0.75 or more refine the stored centroid. A run of 2 s or more that matches nothing enrolls a speaker, unless its similarity is within 0.10 of the threshold and the slot already has a speaker.
 
-The registry is one directory per UUID (`speaker.json`, `sample.wav`). Swift writes embeddings and samples and preserves any name already in `speaker.json`; Python writes names and merge tombstones. Journals store UUIDs only, so a rename or merge changes how every past transcript renders without touching the journals.
+The registry is one directory per UUID (`speaker.json`, `sample.wav`). Swift writes embeddings and samples and preserves any name already in `speaker.json`; Python writes names and merges. Each directory is one voice; merging only sets `merged_into`, so the voice keeps its embedding, is still matched, and is journaled under its own UUID. That is what makes splitting it out again exact, also for lines recorded after the merge. Journals store UUIDs only, so a rename or merge changes how every past transcript renders without touching the journals.
 
 ## Formatting
 

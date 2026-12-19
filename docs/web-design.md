@@ -75,6 +75,7 @@ interface Segment {
     previous_segment_id: string | null;
   };
   error: string | null;
+  last_spoken?: Record<string, string>;  // voice UUID -> ISO end of its last line in this segment
 }
 type NotesStatus = "none" | "queued" | "running" | "done" | "failed" | "skipped";
 interface Meeting {
@@ -85,7 +86,7 @@ interface Meeting {
   ended_at: string | null;
   notes_status: NotesStatus;
   notes_error: string | null;
-  notes_stale?: boolean;      // transcript lines were deleted after these notes were written
+  notes_stale?: boolean;      // transcript lines were deleted, or the meeting was split, after these notes were written
   merged_by: null | "user" | "auto";
   auto_merge_reason: string | null;
   tag?: null | "empty";       // "empty" = no speech, or nothing meaningful in the transcript
@@ -101,7 +102,8 @@ interface Line {              // finalized transcript line
   speaker: string;            // display label (registry name, or the 8-character ID "3f2a91c4" for an unnamed voice, "Microphone", "Remote audio")
   speaker_uuid: string | null;
 }
-interface Speaker { id: string; name: string | null; display_name: string; sample_seconds: number; created_at: string; has_sample: boolean; }
+interface Voice { id: string; name: string | null; sample_seconds: number; created_at: string; has_sample: boolean; has_profile: boolean; last_spoken_at: string | null; }
+interface Speaker extends Voice { display_name: string; voices: Voice[]; }   // voices: its own first, then merged ones. Speaker lists are sorted by last_spoken_at (created_at if null), newest first
 type RecorderState = "idle" | "starting" | "recording" | "stopping" | "restarting" | "error";
 interface Recorder {
   state: RecorderState;
@@ -170,11 +172,12 @@ Every message is `{"type": string, ...}`. On connect the server sends a `snapsho
 | `PATCH /api/meetings/{id}` | `{title}` → `Meeting` |
 | `POST /api/meetings/merge` | `{meeting_ids: string[]}` (2+). Result keeps the earliest meeting's id and title, `merged_by:"user"`, re-queues notes → `Meeting` |
 | `POST /api/meetings/{id}/split` | split a merged meeting back into one meeting per segment; each gets notes re-queued unless its single-segment notes already exist → `Meeting[]` |
+| `POST /api/meetings/{id}/split` with `{at: {segment_id, source, id}, regenerate_notes: boolean}` | that line starts a new meeting → `[Meeting, Meeting]`. A segment with lines on both sides is cut: the later lines are copied to a new segment folder (times relative to its start), then `delete` events are appended to the old journal. With `regenerate_notes: false` the first part keeps the existing notes as `notes_stale`, and the new meeting has none. 400 if nothing was said before the line, 409 while that segment is recording |
 | `DELETE /api/meetings/{id}` | moves the meeting's segment folders (and `merged/<id>/`) to `trash/<time>_<id>/`, removes it from the index, broadcasts `segment_removed` + `meeting_removed` → `{deleted, trash}`. 409 while recording or while its notes are being generated |
 | `POST /api/meetings/{id}/lines/delete` | `{lines: [{segment_id, source, id}]}` appends `{"type":"delete","source","id"}` events to each segment journal (append-only), re-renders `transcript.md`, sets `notes_stale` when notes exist → `{meeting, segments}`. 409 while a segment is recording |
 | `GET /api/export/day/{YYYY-MM-DD}` | `text/markdown` attachment `voice-notes-<day>.md`: every meeting that started that local day, in order, with its notes (headings nested under the meeting title). 404 when the day has no meetings |
 | `POST /api/meetings/{id}/refine` | re-queue notes → `Job` |
-| `GET /api/speakers` / `POST /api/speakers/{id}/name {name}` / `POST /api/speakers/merge {source, target}` / `DELETE /api/speakers/{id}` | registry operations; naming/merging re-renders affected transcripts and broadcasts `speakers` |
+| `GET /api/speakers` / `POST /api/speakers/{id}/name {name}` / `POST /api/speakers/merge {source, target}` / `POST /api/speakers/split {voice}` / `DELETE /api/speakers/{id}` | registry operations, each → `Speaker[]`. Split makes one merged voice a speaker again; if it is the voice behind the speaker's id, the next voice takes over the name and the rest. Delete removes all of the speaker's voices. Each re-renders affected transcripts and broadcasts `speakers` |
 | `GET /api/speakers/{id}/sample.wav` | `audio/wav` |
 | `GET /api/health` | `Health` |
 | `GET /api/jobs` | `Job[]` |
@@ -209,7 +212,7 @@ Every message is `{"type": string, ...}`. On connect the server sends a `snapsho
   1. **Header / recorder bar**: Start / Stop / Split now buttons, state badge, engine + source + mic selectors (disabled while recording), current segment start and a countdown to `next_boundary_at`, mic and system level meters (smooth, dB scale -60..0), connection indicator (live / reconnecting).
   2. **Live panel**: partial text per source (greyed), finalized lines for the current segment with timestamp, speaker label and text. Auto-scroll unless the user scrolled up ("Jump to live" button).
   3. **Timeline / meetings list** grouped by day: each meeting is a card showing title (inline rename), time range, segment chips (with status, line count, continuation verdict + reason tooltip), notes status. Checkbox select + **Merge selected**, **Split** on merged meetings, **Regenerate notes**, **Delete selected**. Meetings tagged empty show an **Empty** badge, and the **Empty (n)** button filters the list to them, with **Select all**. Clicking a meeting opens a detail drawer with tabs Notes (rendered Markdown) / Transcript.
-  4. **Side tabs**: **Speakers** (list, ▶ play sample via `<audio>`, name input, merge, forget with confirm dialog), **Health** (all `Health` fields, warnings highlighted, helper restarts, recent activity log, jobs list).
+  4. **Side tabs**: **Speakers** (search box, list with the latest speaker first, ▶ play sample via `<audio>`, name input, merge, forget with confirm dialog; clicking a speaker opens a drawer with its voices, where each can be played and split out), **Health** (all `Health` fields, warnings highlighted, helper restarts, recent activity log, jobs list).
 - State management: one reducer fed by WS messages, with upserts keyed by id. The UI must stay responsive all day: cap live lines at 300 and activity at 100, and throttle meter rendering with `requestAnimationFrame`.
 - Plain CSS (CSS variables, light and dark via `prefers-color-scheme`). Dependencies: react, react-dom, react-markdown only (+ dev: vite, typescript, @vitejs/plugin-react, vitest, @testing-library/react, jsdom).
 - `vite.config.ts`: `build.outDir = "../src/voice_notes/web/static"`, `emptyOutDir: true`; dev proxy for `/api` and `/ws` (ws: true) to `http://127.0.0.1:8765`.

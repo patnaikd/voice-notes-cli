@@ -79,6 +79,9 @@ export const api = {
   renameMeeting: (id: string, title: string) => request<Meeting>("PATCH", `/api/meetings/${enc(id)}`, { title }),
   mergeMeetings: (meeting_ids: string[]) => request<Meeting>("POST", "/api/meetings/merge", { meeting_ids }),
   splitMeeting: (id: string) => request<Meeting[]>("POST", `/api/meetings/${enc(id)}/split`),
+  /** Makes `at` the first line of a new meeting; returns the shortened meeting and the new one. */
+  splitMeetingAt: (id: string, at: { segment_id: string; source: string; id: string }, regenerate_notes: boolean) =>
+    request<[Meeting, Meeting]>("POST", `/api/meetings/${enc(id)}/split`, { at, regenerate_notes }),
   deleteMeeting: (id: string) => request<{ deleted: string; trash: string }>("DELETE", `/api/meetings/${enc(id)}`),
   deleteLines: (id: string, lines: { segment_id: string; source: string; id: string }[]) =>
     request<{ meeting: Meeting; segments: Segment[] }>("POST", `/api/meetings/${enc(id)}/lines/delete`, { lines }),
@@ -87,6 +90,7 @@ export const api = {
   nameSpeaker: (id: string, name: string) => request<unknown>("POST", `/api/speakers/${enc(id)}/name`, { name }),
   mergeSpeakers: (source: string, target: string) =>
     request<unknown>("POST", "/api/speakers/merge", { source, target }),
+  splitSpeaker: (voice: string) => request<Speaker[]>("POST", "/api/speakers/split", { voice }),
   forgetSpeaker: (id: string) => request<unknown>("DELETE", `/api/speakers/${enc(id)}`),
   exportDayUrl: (day: string) => `/api/export/day/${enc(day)}`,
   speakerSampleUrl: (id: string) => `/api/speakers/${enc(id)}/sample.wav`,

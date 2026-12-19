@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
 import { createStore } from "../state/store";
-import { line, meeting, seg, snapshot } from "./fixtures";
+import { line, meeting, seg, snapshot, speaker, voice } from "./fixtures";
 
 function jsonResponse(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -141,10 +141,62 @@ describe("App", () => {
     act(() =>
       store.dispatch({
         type: "speakers",
-        speakers: [{ id: uuid, name: "Alice", display_name: "Alice", sample_seconds: 3, created_at: "2026-11-25T10:00:00-08:00", has_sample: true }],
+        speakers: [speaker(uuid, { name: "Alice" })],
       }),
     );
     expect(screen.getByTestId("live-line").textContent).toContain("Alice");
+  });
+
+  it("lists speakers in the server's order and filters them by name or ID", () => {
+    const ids = ["cccccccc", "aaaaaaaa", "bbbbbbbb"].map((s) => `${s}-0000-4000-8000-000000000001`);
+    renderWith({
+      speakers: [
+        speaker(ids[0], { name: "Zoe", last_spoken_at: "2026-11-25T12:00:00-08:00" }),
+        speaker(ids[1]),
+        speaker(ids[2], { name: "Bob" }, [voice("dddddddd-0000-4000-8000-000000000001", { name: "Robert" })]),
+      ],
+    });
+    fireEvent.click(screen.getByTestId("tab-speakers"));
+    const shown = () => screen.queryAllByTestId("speaker-row").map((r) => r.dataset.speakerId);
+    expect(shown()).toEqual(ids);
+    expect(screen.getAllByTestId("speaker-row")[0].textContent).toContain("last spoke");
+    const search = screen.getByTestId("speaker-search");
+    for (const [query, expected] of [[" zo", ids[0]], ["AAAA", ids[1]], ["robert", ids[2]], ["dddd", ids[2]]] as const) {
+      fireEvent.change(search, { target: { value: query } });
+      expect(shown()).toEqual([expected]);
+    }
+    fireEvent.change(search, { target: { value: "nobody" } });
+    expect(screen.getByText("No speaker matches “nobody”.")).toBeTruthy();
+    fireEvent.keyDown(search, { key: "Escape" });
+    expect(shown()).toEqual(ids);
+  });
+
+  it("splits a merged voice out on the speaker's page and stays on the speaker", async () => {
+    const own = "aaaaaaaa-0000-4000-8000-000000000001";
+    const merged = "bbbbbbbb-0000-4000-8000-000000000002";
+    const after = [speaker(merged, { name: "Alice" }), speaker(own)];
+    fetchMock.mockImplementation(async (url: string) =>
+      url === "/api/speakers/split" ? jsonResponse(after) : jsonResponse({ detail: "not found" }, 404),
+    );
+    renderWith({ speakers: [speaker(own, { name: "Alice" }, [voice(merged, { name: "Al", has_profile: false })])] });
+    fireEvent.click(screen.getByTestId("tab-speakers"));
+    expect(screen.getByText("2 voices")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("speaker-open"));
+    const drawer = screen.getByTestId("speaker-drawer");
+    const rows = within(drawer).getAllByTestId("voice-row");
+    expect(rows.map((r) => r.dataset.voiceId)).toEqual([own, merged]);
+    expect(rows[1].textContent).toContain("was “Al”");
+    expect(rows[1].textContent).toContain("Merged before voices were kept");
+    // Splitting the voice behind the speaker's id: the page follows the remaining voice, which keeps the name.
+    fireEvent.click(within(rows[0]).getByTestId("split-voice-btn"));
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("confirm-btn"));
+    });
+    const call = fetchMock.mock.calls.find(([url]) => url === "/api/speakers/split")!;
+    expect(JSON.parse(call[1].body)).toEqual({ voice: own });
+    expect(within(screen.getByTestId("speaker-drawer")).getByRole("heading", { level: 2 }).textContent).toBe("Alice");
+    expect(screen.getAllByTestId("voice-row").map((r) => r.dataset.voiceId)).toEqual([merged]);
+    expect(screen.queryByTestId("split-voice-btn")).toBeNull();
   });
 
   it("collapses the side panel into a rail and remembers it", () => {
@@ -181,6 +233,34 @@ describe("App", () => {
     });
     expect(fetchMock).toHaveBeenCalledWith("/api/meetings/m1", expect.objectContaining({ method: "DELETE" }));
     expect(screen.getAllByTestId("meeting-card").map((c) => c.textContent)).toEqual([expect.stringContaining("Review")]);
+  });
+
+  it.each([
+    ["confirm-btn", true],
+    ["confirm-alternative", false],
+  ])("splits a meeting at a transcript line and asks about the notes (%s)", async (button, regenerate) => {
+    const lines = [line("a", { text: "Morning everyone" }), line("b", { text: "Next topic", wall: "2026-11-25T14:10:00-08:00" })];
+    const m1 = meeting("m1", { segment_ids: ["s1"], title: "Standup" });
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url === "/api/meetings/m1") return jsonResponse({ meeting: m1, segments: [seg("s1")], transcript_md: "", notes_md: null });
+      if (url === "/api/segments/s1") return jsonResponse({ segment: seg("s1"), lines, transcript_md: "" });
+      if (url === "/api/meetings/m1/split")
+        return jsonResponse([m1, meeting("m2", { segment_ids: ["s2"], title: "Meeting 14:10", notes_status: "none" })]);
+      return jsonResponse({ detail: "not found" }, 404);
+    });
+    renderWith({ segments: [seg("s1")], meetings: [m1] });
+    fireEvent.click(screen.getByText("Open"));
+    fireEvent.click(screen.getByTestId("tab-transcript"));
+    const buttons = (await screen.findAllByTestId("split-line-btn")) as HTMLButtonElement[];
+    expect(buttons.map((b) => b.disabled)).toEqual([true, false]);
+    fireEvent.click(buttons[1]);
+    await act(async () => {
+      fireEvent.click(screen.getByTestId(button));
+    });
+    const call = fetchMock.mock.calls.find(([url]) => url === "/api/meetings/m1/split")!;
+    expect(JSON.parse(call[1].body)).toEqual({ at: { segment_id: "s1", source: "mic", id: "b" }, regenerate_notes: regenerate });
+    expect((await screen.findByTestId("toast")).textContent).toContain("“Meeting 14:10” is now a separate meeting");
+    expect(screen.getAllByTestId("meeting-card")).toHaveLength(2);
   });
 
   it("filters empty meetings and deletes the selected ones together", async () => {

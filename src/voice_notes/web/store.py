@@ -6,12 +6,13 @@ import logging
 import os
 import re
 import secrets
+import shutil
 import threading
 import time
 from datetime import datetime
 from pathlib import Path
 
-from ..session import atomic_write, cached_names, read_segments, render_transcript, speaker_label
+from ..session import atomic_write, cached_names, meeting_title, read_segments, render_transcript, speaker_label
 
 log = logging.getLogger("voice_notes.web")
 SEGMENT_NAME = re.compile(r"^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}(-\d+)?$")
@@ -259,6 +260,86 @@ class Store:
             result.append(self.refresh_meeting(self.new_meeting(self.segments[segment_id])))
         return result
 
+    def split_at(self, meeting_id: str, segment_id: str, source: str, line_id: str, registry=None) -> tuple[dict, dict]:
+        """Split a meeting so that the given line starts a new one; returns (the meeting, the new meeting).
+
+        A segment that has lines on both sides is cut in two. Runs on the event loop without awaiting, so nothing
+        can change the meeting halfway; journals hold at most one segment, so this takes milliseconds."""
+        meeting = self.meetings[meeting_id]
+        if segment_id not in meeting["segment_ids"]:
+            raise KeyError(f"Segment {segment_id} is not part of this meeting")
+        segment = self.segments[segment_id]
+        events = [e for e in read_segments(self.segment_dir(segment_id) / "events.jsonl") if e["text"].strip()]
+        index = next((i for i, e in enumerate(events) if (e["source"], e["id"]) == (source, line_id)), None)
+        if index is None:
+            raise KeyError(f"Line not found in segment {segment_id}: {line_id}")
+        position = meeting["segment_ids"].index(segment_id)
+        before, after = meeting["segment_ids"][:position], meeting["segment_ids"][position:]
+        if index == 0 and not any(self.segments[i]["line_count"] for i in before):
+            raise ValueError("Nothing was said before this line; choose a later one")
+        old_notes = self.notes_dir(meeting) / "notes.md"
+        if index > 0:
+            before, after = before + [segment_id], [self._cut(segment, events[index:], registry)["id"], *after[1:]]
+        first = self.segments[after[0]]
+        new = self.new_meeting(first)
+        new.update(segment_ids=after, merged_by=meeting["merged_by"], auto_merge_reason=meeting["auto_merge_reason"])
+        for moved in after:
+            self.segments[moved]["meeting_id"] = new["id"]
+        meeting["segment_ids"] = before
+        for part in (meeting, new):
+            self.refresh_meeting(part)
+            if len(part["segment_ids"]) == 1:
+                part.update(merged_by=None, auto_merge_reason=None)
+        # A single segment may have notes of its own, which are exact unless it was just cut. Otherwise the first
+        # part keeps the notes of the whole meeting, marked outdated.
+        notes = self.notes_dir(meeting) / "notes.md"
+        exact = len(before) == 1 and index == 0 and notes.exists()
+        if not notes.exists() and old_notes.exists():
+            notes.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write(notes, old_notes.read_text())
+        for part, stale in ((meeting, not exact), (new, False)):
+            if (self.notes_dir(part) / "notes.md").exists():
+                part.update(notes_status="done", notes_error=None, notes_stale=stale)
+            else:
+                part.update(notes_status="skipped" if self.is_silent(part) else "none", notes_error=None, notes_stale=False)
+            if self.is_silent(part):
+                part["tag"] = "empty"
+        return meeting, new
+
+    def _cut(self, segment: dict, moved: list[dict], registry=None) -> dict:
+        """Move the `moved` events, the end of a segment, into a new segment that starts with the first of them."""
+        start = epoch(segment["started_at"])
+        at = iso(start + moved[0]["start"])
+        offset = epoch(at) - start
+        new_id = self.new_segment_id(epoch(at))
+        source, directory = self.segment_dir(segment["id"]), self.segment_dir(new_id)
+        title = "Meeting " + clock(epoch(at))
+        new = {**segment, "id": new_id, "started_at": at, "continuation": None, "error": None}
+        directory.mkdir()
+        try:
+            (directory / "events.jsonl").write_text("".join(json.dumps(
+                {**e, "start": max(0.0, e["start"] - offset), "end": max(0.0, e["end"] - offset)}) + "\n" for e in moved))
+            info = read_json(source / "meeting.json", {}) if (source / "meeting.json").exists() else {}
+            info.update(title=title, kind="segment", started_at=at, segment_start=at, segment_end=new["ended_at"])
+            atomic_write(directory / "meeting.json", json.dumps(info, indent=2) + "\n")
+            self.finish_segment(new, title, registry)
+            # Only now remove the lines from the old segment: a crash in between duplicates them, never loses them.
+            shortened = {**segment, "ended_at": at}
+            self.delete_lines(shortened, [(e["source"], e["id"]) for e in moved], meeting_title(source), registry)
+        except BaseException:
+            # Keep the copy if the old journal may already have dropped the lines.
+            kept = {(e["source"], e["id"]) for e in read_segments(source / "events.jsonl")}
+            if all((e["source"], e["id"]) in kept for e in moved):
+                shutil.rmtree(directory, ignore_errors=True)
+            raise
+        segment.update(shortened)
+        self.segments[new_id] = new
+        for other in self.segments.values():  # a pending continuation check compares with the end of the old segment
+            continuation = other.get("continuation")
+            if continuation and continuation["status"] == "pending" and continuation["previous_segment_id"] == segment["id"]:
+                continuation["previous_segment_id"] = new_id
+        return new
+
     def trash_folders(self, meeting_id: str, segment_ids: list[str]) -> Path:
         """Move a meeting's folders to trash/ (recoverable by moving them back). Files only, so it can run
         on a worker thread; `forget_meeting` then drops the meeting from the index on the event loop."""
@@ -364,6 +445,7 @@ class Store:
             events = read_segments(journal)
         atomic_write(directory / "transcript.md", render_transcript(events, title, registry))
         segment["line_count"] = sum(1 for event in events if event["text"].strip())
+        segment["last_spoken"] = last_spoken(events, epoch(segment["started_at"]))
         segment["status"] = "closed" if segment["line_count"] else "empty"
         if not segment["ended_at"]:
             # Recovery: the journal's last write is the best end estimate.
@@ -372,6 +454,25 @@ class Store:
         info = read_json(metadata, {}) if metadata.exists() else {}
         info.update(segment_end=segment["ended_at"])
         atomic_write(metadata, json.dumps(info, indent=2) + "\n")
+
+    def index_last_spoken(self) -> None:
+        """Fill in `last_spoken` for segments indexed before it existed."""
+        for segment in self.segments.values():
+            if "last_spoken" not in segment and segment["status"] not in OPEN:
+                try:
+                    events = read_segments(self.segment_dir(segment["id"]) / "events.jsonl")
+                except (OSError, ValueError):
+                    events = []
+                segment["last_spoken"] = last_spoken(events, epoch(segment["started_at"]))
+
+    def voices_last_spoken(self) -> dict[str, str]:
+        """When each voice was last heard, over every segment."""
+        latest: dict[str, str] = {}
+        for segment in self.segments.values():
+            for voice, at in (segment.get("last_spoken") or {}).items():
+                if voice not in latest or epoch(at) > epoch(latest[voice]):
+                    latest[voice] = at
+        return latest
 
     def import_folders(self, registry=None) -> list[str]:
         """Index CLI recordings (and orphaned segment folders) as closed one-segment meetings."""
@@ -398,6 +499,16 @@ class Store:
             meeting["tag"] = "empty" if segment["status"] == "empty" else None
             imported.append(segment["id"])
         return imported
+
+
+def last_spoken(events: list[dict], segment_start: float) -> dict[str, str]:
+    """Wall-clock end of each voice's last line."""
+    latest: dict[str, float] = {}
+    for event in events:
+        voice = event.get("speaker_uuid")
+        if voice and event["text"].strip():
+            latest[voice.lower()] = max(latest.get(voice.lower(), 0.0), event["end"])
+    return {voice: iso(segment_start + end) for voice, end in latest.items()}
 
 
 def line_payload(segment_id: str, event: dict, segment_start: float, registry=None) -> dict:

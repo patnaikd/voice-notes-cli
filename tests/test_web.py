@@ -393,6 +393,106 @@ def test_delete_lines_marks_notes_stale_and_regenerate_clears_it(serve, tmp_path
     assert "Remove this noise." not in (root / segment_id / "notes.md").read_text()
 
 
+def split_at(client, meeting_id, segment_id, line, regenerate=False):
+    return client.post(f"/api/meetings/{meeting_id}/split", json={
+        "at": {"segment_id": segment_id, "source": "mic", "id": line}, "regenerate_notes": regenerate})
+
+
+def texts(client, segment_id):
+    return [line["text"] for line in client.get(f"/api/segments/{segment_id}").json()["lines"]]
+
+
+def test_split_inside_a_segment(serve, tmp_path):
+    root, name = tmp_path / "meetings", "2026-11-24_10-00-00"
+    write_segment(root, name, ["Planning the roadmap.", "Goodbye.", "Reviewing the budget.", "Numbers look fine."])
+    (root / name / "notes.md").write_text("# Old notes\n")
+    server, client = serve()
+    meeting = next(iter(server.store.meetings.values()))
+    client.patch(f"/api/meetings/{meeting['id']}", json={"title": "Roadmap"})
+    before = client.get(f"/api/segments/{name}").json()["lines"]
+    ended_at = meeting["ended_at"]
+    url = f"/api/meetings/{meeting['id']}/split"
+    at = {"segment_id": name, "source": "mic", "id": "r1-u2"}
+    assert client.post(url, json={"at": at}).status_code == 400  # the caller must say what to do with the notes
+    assert client.post(url, json={"at": {"id": "r1-u2"}, "regenerate_notes": True}).status_code == 400
+    assert split_at(client, meeting["id"], name, "r1-u0").status_code == 400  # nothing before it
+    assert split_at(client, meeting["id"], name, "r1-u9").status_code == 404
+    assert split_at(client, meeting["id"], "2026-11-24_11-00-00", "r1-u2").status_code == 404
+    first, second = split_at(client, meeting["id"], name, "r1-u2").json()
+    new = second["segment_ids"][0]
+    assert first["id"] == meeting["id"] and first["title"] == "Roadmap" and first["segment_ids"] == [name]
+    assert second["title"] == "Meeting 10:00" and new == "2026-11-24_10-00-02"
+    assert texts(client, name) == ["Planning the roadmap.", "Goodbye."]
+    after = client.get(f"/api/segments/{new}").json()
+    assert [(l["text"], l["start"]) for l in after["lines"]] == [("Reviewing the budget.", 0), ("Numbers look fine.", 1)]
+    assert [l["wall"] for l in after["lines"]] == [l["wall"] for l in before[2:]]  # still the true time
+    assert first["ended_at"] == second["started_at"] and second["ended_at"] == ended_at
+    # Notes were not regenerated: the old ones stay with the first part, marked outdated.
+    assert (first["notes_status"], first["notes_stale"]) == ("done", True) and second["notes_status"] == "none"
+    assert server.store.jobs == []
+    assert "Reviewing" not in (root / name / "transcript.md").read_text()
+    # The journal is append-only, and the new folder is complete: a fresh index finds the same two meetings.
+    assert "Reviewing the budget." in (root / name / "events.jsonl").read_text()
+    for file in ("index.json", "jobs.json"):
+        (root / file).unlink(missing_ok=True)
+    fresh = Store(root)
+    assert fresh.import_folders() == [name, new]
+    assert [s["line_count"] for s in fresh.ordered_segments()] == [2, 2]
+    assert [s["ended_at"] for s in fresh.ordered_segments()] == [first["ended_at"], second["ended_at"]]
+
+
+def test_split_regenerates_notes_when_asked(serve, tmp_path):
+    root, name = tmp_path / "meetings", "2026-11-24_10-00-00"
+    write_segment(root, name, ["Planning the roadmap.", "Reviewing the budget."])
+    server, client = serve()
+    meeting = next(iter(server.store.meetings.values()))
+    # Notes for the whole meeting are being written: that result must not end up on the first part.
+    job = client.post(f"/api/meetings/{meeting['id']}/refine").json()
+    wait_for(lambda: next(j for j in server.store.jobs if j["id"] == job["id"])["status"] == "running")
+    _, second = split_at(client, meeting["id"], name, "r1-u1", regenerate=True).json()
+    for identifier, own, other in ((meeting["id"], "roadmap", "budget"), (second["id"], "budget", "roadmap")):
+        wait_for(lambda: server.store.meetings[identifier]["notes_status"] == "done", message="notes")
+        notes = client.get(f"/api/meetings/{identifier}").json()["notes_md"]
+        assert own in notes and other not in notes and not server.store.meetings[identifier]["notes_stale"]
+    assert next(j for j in server.store.jobs if j["id"] == job["id"])["error"].startswith("Discarded")
+
+
+def test_split_merged_meeting_at_a_line(serve, tmp_path):
+    root = tmp_path / "meetings"
+    names = [f"2026-11-24_{hour}-00-00" for hour in (10, 11, 12)]
+    for name in names:
+        write_segment(root, name, ["First line.", "Second line."])
+    (root / names[0] / "notes.md").write_text("# Morning\n")
+    server, client = serve()
+    ids = [server.store.segments[name]["meeting_id"] for name in names]
+    merged = client.post("/api/meetings/merge", json={"meeting_ids": ids}).json()
+    wait_for(lambda: server.store.meetings[merged["id"]]["notes_status"] == "done", message="merged notes")
+    jobs = len(server.store.jobs)
+    # At the first line of a segment no file is cut, and the first segment's own notes are exact again.
+    first, rest = split_at(client, merged["id"], names[1], "r1-u0").json()
+    assert (first["segment_ids"], rest["segment_ids"]) == (names[:1], names[1:])
+    assert first["notes_status"] == "done" and not first["notes_stale"] and first["merged_by"] is None
+    assert rest["merged_by"] == "user" and rest["notes_status"] == "none"
+    # Inside the last segment: the first part keeps both segments, the last one shortened.
+    first, last = split_at(client, rest["id"], names[2], "r1-u1").json()
+    assert first["segment_ids"] == names[1:] and last["segment_ids"] == ["2026-11-24_12-00-01"]
+    assert texts(client, names[2]) == ["First line."] and texts(client, last["segment_ids"][0]) == ["Second line."]
+    assert len(server.store.jobs) == jobs
+
+
+def test_split_failure_leaves_the_meeting_alone(serve, tmp_path, monkeypatch):
+    root, name = tmp_path / "meetings", "2026-11-24_10-00-00"
+    write_segment(root, name, ["First line.", "Second line."])
+    server, client = serve()
+    meeting = next(iter(server.store.meetings.values()))
+    monkeypatch.setattr(server.store, "delete_lines", lambda *args: (_ for _ in ()).throw(OSError("disk full")))
+    with pytest.raises(OSError):
+        split_at(client, meeting["id"], name, "r1-u1")
+    assert texts(client, name) == ["First line.", "Second line."]
+    assert list(server.store.segments) == [name] and len(server.store.meetings) == 1
+    assert not (root / "2026-11-24_10-00-01").exists()
+
+
 def notes_done(server, client, meeting_id):
     client.post(f"/api/meetings/{meeting_id}/refine")
     return wait_for(lambda: (m := server.store.meetings[meeting_id])["notes_status"] in ("done", "skipped") and m,
@@ -510,6 +610,7 @@ def test_cannot_delete_while_recording(serve):
     assert client.delete(f"/api/meetings/{meeting_id}").status_code == 409
     assert client.post(f"/api/meetings/{meeting_id}/lines/delete", json={"lines": [
         {"segment_id": server.recorder.payload()["segment_id"], "source": "mic", "id": "x"}]}).status_code == 409
+    assert split_at(client, meeting_id, server.recorder.payload()["segment_id"], "x").status_code == 409
     client.post("/api/recording/stop")
 
 
@@ -608,6 +709,63 @@ def test_speaker_endpoints(serve, tmp_path):
     assert client.get(f"/api/speakers/{identifier}/sample.wav").headers["content-type"] == "audio/wav"
     assert client.post("/api/speakers/merge", json={"source": identifier, "target": identifier}).status_code == 400
     assert client.delete(f"/api/speakers/{identifier}").json() == []
+
+
+def test_speakers_are_sorted_by_when_they_last_spoke(serve, tmp_path):
+    early, late, merged, silent = (f"3f2a91c4-0000-4000-8000-00000000000{n}" for n in (1, 2, 3, 4))
+    for identifier in (early, late, merged, silent):
+        folder = tmp_path / "speakers" / identifier
+        folder.mkdir(parents=True)
+        (folder / "speaker.json").write_text(json.dumps({"name": None, "created_at": "2026-11-20T09:00:00+00:00"}))
+
+    def spoken(name, *voices):
+        (write_segment(tmp_path / "meetings", name, []) / "events.jsonl").write_text("".join(json.dumps(
+            dict(type="segment", source="mic", id=f"u{n}", start=n, end=n + 1, text="Hi.", speaker_uuid=v)) + "\n"
+            for n, v in enumerate(voices)))
+    spoken("2026-11-24_10-00-00", late, early)
+    spoken("2026-11-25_10-00-00", late)
+    spoken("2026-11-26_10-00-00", merged)
+    server, client = serve()
+    ids = lambda: [s["id"] for s in client.get("/api/speakers").json()]
+    assert ids() == [merged, late, early, silent]
+    speakers = client.get("/api/speakers").json()
+    assert datetime.fromisoformat(speakers[2]["last_spoken_at"]).timestamp() == local("2026-11-24 10:00:02")
+    assert speakers[3]["last_spoken_at"] is None
+    # A merged voice counts for its speaker.
+    client.post("/api/speakers/merge", json={"source": merged, "target": early})
+    assert ids() == [early, late, silent]
+    # An index written before last_spoken existed is filled in on the next start.
+    for segment in server.store.segments.values():
+        del segment["last_spoken"]
+    assert server.store.voices_last_spoken() == {}
+    server.store.index_last_spoken()
+    assert ids() == [early, late, silent]
+    # Deleting the latest meeting changes the order.
+    latest = server.store.segments["2026-11-26_10-00-00"]["meeting_id"]
+    assert client.delete(f"/api/meetings/{latest}").status_code == 200
+    assert ids() == [late, early, silent]
+
+
+def test_split_speaker_corrects_transcripts(serve, tmp_path):
+    ids = [f"3f2a91c4-0000-4000-8000-00000000000{n}" for n in (1, 2)]
+    for identifier, name in zip(ids, ("Priya", "Sam")):
+        folder = tmp_path / "speakers" / identifier
+        folder.mkdir(parents=True)
+        (folder / "speaker.json").write_text(json.dumps(
+            {"name": name, "created_at": "2026-11-25T09:00:00+00:00", "embedding": [1.0, 0.0]}))
+    folder = write_segment(tmp_path / "meetings", "2026-11-24_10-00-00", [])
+    (folder / "events.jsonl").write_text("".join(json.dumps(
+        dict(type="segment", source="mic", id=f"u{n}", start=n, end=n + 1, text="Hello.", speaker_uuid=identifier)) + "\n"
+        for n, identifier in enumerate(ids)))
+    _, client = serve()
+    merged = client.post("/api/speakers/merge", json={"source": ids[1], "target": ids[0]}).json()
+    assert [[v["id"] for v in s["voices"]] for s in merged] == [ids]
+    assert (folder / "transcript.md").read_text().count("**Priya:**") == 2
+    assert client.post("/api/speakers/split", json={}).status_code == 400
+    split = client.post("/api/speakers/split", json={"voice": ids[1]}).json()
+    assert sorted(s["display_name"] for s in split) == ["Priya", "Sam"]
+    assert "**Sam:** Hello." in (folder / "transcript.md").read_text()
+    assert client.post("/api/speakers/split", json={"voice": ids[1]}).status_code == 400
 
 
 # Units
