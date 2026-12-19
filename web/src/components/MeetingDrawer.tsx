@@ -363,8 +363,8 @@ function TranscriptEditor({
           body={
             <>
               <p>
-                A new meeting starts at {fmtTimeSec(splitAt.wall)} with “{splitAt.text}”. Everything before it stays in “
-                {meeting.title}”.
+                Everything before {fmtTimeSec(splitAt.wall)} stays in “{meeting.title}”. A new meeting starts with: “
+                {splitAt.text}”
               </p>
               <p>
                 Should the notes be written again for both meetings? Otherwise “{meeting.title}” keeps its current notes,

@@ -1506,14 +1506,20 @@ select:disabled {
   align-items: center;
 }
 .edit-line .line-action {
-  visibility: hidden;
+  opacity: 0;
   width: 24px;
   height: 24px;
   color: var(--muted);
 }
 .edit-line:hover .line-action,
 .edit-line .line-action:focus-visible {
-  visibility: visible;
+  opacity: 1;
+}
+.edit-line .line-action:disabled {
+  opacity: 0;
+}
+.edit-line:hover .line-action:disabled {
+  opacity: 0.35;
 }
 .edit-line .line-delete:hover:not(:disabled) {
   color: var(--err);
@@ -1535,6 +1541,6 @@ select:disabled {
     grid-column: 2;
   }
   .edit-line .line-action {
-    visibility: visible;
+    opacity: 1;
   }
 }
