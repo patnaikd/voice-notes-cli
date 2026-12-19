@@ -64,7 +64,7 @@ def test_find_accepts_unique_prefix_or_name_and_rejects_ambiguity(tmp_path):
         registry.find("zzzz")
 
 
-def test_merge_leaves_a_tombstone_that_resolves_old_uuids(tmp_path):
+def test_merge_keeps_every_voice_and_resolves_old_uuids(tmp_path):
     add_speaker(tmp_path, ALICE, name="Alice", embedding=[1.0, 0.0])
     add_speaker(tmp_path, BOB, embedding=[0.0, 1.0])
     registry = SpeakerRegistry(tmp_path)
@@ -72,11 +72,66 @@ def test_merge_leaves_a_tombstone_that_resolves_old_uuids(tmp_path):
     assert registry.resolve(ALICE) == BOB
     assert registry.display_name(ALICE) == "Alice"  # the name moved to the survivor
     assert [s["id"] for s in registry.list()] == [BOB]
-    assert not (tmp_path / ALICE / "sample.wav").exists()
-    merged = registry.read(BOB)
-    assert merged["embedding"] == pytest.approx([2 ** -0.5, 2 ** -0.5])
+    assert [v["id"] for v in registry.list()[0]["voices"]] == [BOB, ALICE]
+    # Both voices keep their own profile and sample, so both are still recognized and can be split again.
+    assert (tmp_path / ALICE / "sample.wav").exists()
+    assert registry.read(ALICE)["embedding"] == [1.0, 0.0] and registry.read(BOB)["embedding"] == [0.0, 1.0]
     with pytest.raises(ValueError):
         registry.merge(BOB, ALICE)  # resolves to the same speaker
+
+
+def test_split_undoes_a_merge_and_gives_back_the_name(tmp_path):
+    add_speaker(tmp_path, ALICE, name="Alice")
+    add_speaker(tmp_path, BOB)
+    registry = SpeakerRegistry(tmp_path)
+    with pytest.raises(ValueError, match="only voice"):
+        registry.split(BOB)
+    registry.merge(ALICE, BOB)
+    assert registry.split(ALICE) == (BOB, ALICE)
+    assert registry.display_name(ALICE) == "Alice" and registry.display_name(BOB) == "7c9e6679"
+    # A name the user chose for the speaker stays with the speaker.
+    registry.merge(ALICE, BOB)
+    registry.set_name(BOB, "Bob")
+    registry.split(ALICE)
+    assert registry.display_name(ALICE) == "Alice" and registry.display_name(BOB) == "Bob"
+
+
+def test_splitting_one_voice_keeps_the_others_together(tmp_path):
+    for identifier, name in ((ALICE, None), (BOB, "Bob"), (CAROL, None)):
+        add_speaker(tmp_path, identifier, name=name)
+    registry = SpeakerRegistry(tmp_path)
+    registry.merge(ALICE, CAROL)
+    registry.merge(CAROL, BOB)  # Alice is merged through Carol
+    assert registry.split(CAROL) == (BOB, CAROL)
+    assert registry.resolve(ALICE) == BOB and registry.resolve(CAROL) == CAROL
+    # Splitting out the voice behind the speaker's id hands the name to the remaining voices.
+    registry.merge(CAROL, BOB)
+    keep, voice = registry.split(BOB)
+    assert voice == BOB and {registry.resolve(ALICE), registry.resolve(CAROL)} == {keep}
+    assert registry.display_name(ALICE) == registry.display_name(CAROL) == "Bob"
+    assert registry.display_name(BOB) == "7c9e6679"
+    assert len(registry.list()) == 2
+
+
+def test_speakers_merged_by_older_versions_can_still_be_split(tmp_path):
+    add_speaker(tmp_path, ALICE, name="Alice", sample=False)
+    add_speaker(tmp_path, BOB)
+    path = tmp_path / ALICE / "speaker.json"
+    path.write_text(json.dumps({**json.loads(path.read_text()), "merged_into": BOB, "embedding": None}))
+    registry = SpeakerRegistry(tmp_path)
+    old = registry.list()[0]["voices"][1]
+    assert old["id"] == ALICE and not old["has_sample"] and not old["has_profile"]
+    registry.split(ALICE)
+    assert registry.display_name(ALICE) == "Alice"
+
+
+def test_forget_deletes_every_merged_voice(tmp_path):
+    add_speaker(tmp_path, ALICE)
+    add_speaker(tmp_path, BOB)
+    registry = SpeakerRegistry(tmp_path)
+    registry.merge(ALICE, BOB)
+    assert registry.forget(ALICE) == [BOB, ALICE]
+    assert list(tmp_path.iterdir()) == [] and registry.list() == []
 
 
 def test_forget_deletes_voice_data_but_old_transcripts_still_render(tmp_path):

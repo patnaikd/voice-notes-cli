@@ -1,17 +1,26 @@
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useState } from "react";
 import { api } from "../api/client";
 import { fmtDateTime } from "../lib/format";
 import { useAppState, useDispatch } from "../state/store";
-import type { Speaker } from "../types";
+import type { Speaker, Voice } from "../types";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { SamplePlayer } from "./SamplePlayer";
+import { firstHeard, SpeakerDrawer } from "./SpeakerDrawer";
+import { SpeakerNameForm } from "./SpeakerNameForm";
 
-type Pending = { kind: "forget"; speaker: Speaker } | { kind: "merge"; source: Speaker; target: Speaker };
+type Pending =
+  | { kind: "forget"; speaker: Speaker }
+  | { kind: "merge"; source: Speaker; target: Speaker }
+  | { kind: "split"; speaker: Speaker; voice: Voice };
 
 export function SpeakersPanel() {
   const speakers = useAppState((s) => s.speakers);
   const dispatch = useDispatch();
   const [pending, setPending] = useState<Pending | null>(null);
-  const [playing, setPlaying] = useState<string | null>(null);
+  const [openVoice, setOpenVoice] = useState<string | null>(null);
+  const closeDrawer = useCallback(() => setOpenVoice(null), []);
+  // Looked up by voice, so the page follows a speaker that is merged into another one.
+  const open = openVoice ? speakers.find((s) => s.voices.some((v) => v.id === openVoice)) : undefined;
 
   const sorted = [...speakers].sort((a, b) => {
     // Unnamed speakers first: they are the ones that need attention.
@@ -35,6 +44,19 @@ export function SpeakersPanel() {
       if (p.kind === "forget") {
         await api.forgetSpeaker(p.speaker.id);
         dispatch({ type: "toast", level: "info", message: `Forgot ${p.speaker.display_name}` });
+      } else if (p.kind === "split") {
+        const updated = await api.splitSpeaker(p.voice.id);
+        dispatch({ type: "speakers", speakers: updated });
+        // Stay on the speaker the voice was taken from, whose id changes when its own voice is split out.
+        const rest = p.speaker.voices.find((v) => v.id !== p.voice.id);
+        setOpenVoice(rest?.id ?? null);
+        const split = updated.find((s) => s.id === p.voice.id);
+        dispatch({
+          type: "toast",
+          level: "info",
+          message: `Split ${split?.display_name ?? p.voice.id.slice(0, 8)} out of ${p.speaker.display_name}`,
+        });
+        return;
       } else {
         await api.mergeSpeakers(p.source.id, p.target.id);
         dispatch({
@@ -67,19 +89,47 @@ export function SpeakersPanel() {
           <SpeakerRow
             key={sp.id}
             speaker={sp}
-            others={speakers}
-            playing={playing === sp.id}
-            onPlay={(on) => setPlaying(on ? sp.id : null)}
+            others={sorted}
+            onOpen={() => setOpenVoice(sp.id)}
             onForget={() => setPending({ kind: "forget", speaker: sp })}
             onMerge={(target) => setPending({ kind: "merge", source: sp, target })}
             onRenamed={refresh}
           />
         ))}
       </ul>
+      {open && (
+        <SpeakerDrawer
+          speaker={open}
+          others={sorted.filter((s) => s.id !== open.id)}
+          onClose={closeDrawer}
+          onRenamed={refresh}
+          onMerge={(source) => setPending({ kind: "merge", source, target: open })}
+          onSplit={(voice) => setPending({ kind: "split", speaker: open, voice })}
+          onForget={() => setPending({ kind: "forget", speaker: open })}
+        />
+      )}
+      {pending?.kind === "split" && (
+        <ConfirmDialog
+          title="Split out this voice?"
+          body={
+            <>
+              Voice <strong>{pending.voice.id.slice(0, 8)}</strong> becomes a separate speaker again. Transcript lines it
+              spoke are re-labelled; <strong>{pending.speaker.display_name}</strong> keeps the other voices.
+            </>
+          }
+          confirmLabel="Split out"
+          onConfirm={confirm}
+          onCancel={() => setPending(null)}
+        />
+      )}
       {pending?.kind === "forget" && (
         <ConfirmDialog
           title={`Forget ${pending.speaker.display_name}?`}
-          body="The voice profile and sample are deleted. Past transcripts keep their text, and this voice will be enrolled again as a new unknown speaker if heard."
+          body={`${
+            pending.speaker.voices.length > 1
+              ? `All ${pending.speaker.voices.length} voice profiles and samples are`
+              : "The voice profile and sample are"
+          } deleted. Past transcripts keep their text, and the voice will be enrolled again as a new unknown speaker if heard.`}
           confirmLabel="Forget speaker"
           danger
           onConfirm={confirm}
@@ -93,6 +143,7 @@ export function SpeakersPanel() {
             <>
               <strong>{pending.source.display_name}</strong> will be merged into{" "}
               <strong>{pending.target.display_name}</strong>. Transcripts that mention the first will be re-labelled.
+              You can split the voices again on the speaker’s page.
             </>
           }
           confirmLabel="Merge"
@@ -107,104 +158,39 @@ export function SpeakersPanel() {
 const SpeakerRow = memo(function SpeakerRow({
   speaker,
   others,
-  playing,
-  onPlay,
+  onOpen,
   onForget,
   onMerge,
   onRenamed,
 }: {
   speaker: Speaker;
   others: Speaker[];
-  playing: boolean;
-  onPlay: (on: boolean) => void;
+  onOpen: () => void;
   onForget: () => void;
   onMerge: (target: Speaker) => void;
   onRenamed: () => void;
 }) {
-  const dispatch = useDispatch();
-  const [name, setName] = useState(speaker.name ?? "");
-  const [saving, setSaving] = useState(false);
   const [mergeTarget, setMergeTarget] = useState("");
-  const audioRef = useRef<HTMLAudioElement>(null);
-
-  useEffect(() => setName(speaker.name ?? ""), [speaker.name]);
-
-  useEffect(() => {
-    const a = audioRef.current;
-    if (!a) return;
-    if (playing) {
-      a.currentTime = 0;
-      a.play().catch(() => {
-        onPlay(false);
-        dispatch({ type: "toast", level: "error", message: `Could not play sample for ${speaker.display_name}` });
-      });
-    } else {
-      a.pause();
-    }
-  }, [playing]);
-
-  const dirty = name.trim() !== (speaker.name ?? "") && name.trim().length > 0;
-  const save = async () => {
-    if (!dirty) return;
-    setSaving(true);
-    try {
-      await api.nameSpeaker(speaker.id, name.trim());
-      onRenamed();
-    } catch {
-      /* toast */
-    } finally {
-      setSaving(false);
-    }
-  };
 
   return (
     <li className={`speaker-row${speaker.name ? "" : " speaker-unnamed"}`} data-testid="speaker-row" data-speaker-id={speaker.id}>
       <div className="speaker-top">
-        <button
-          className="icon-btn play-btn"
-          disabled={!speaker.has_sample}
-          onClick={() => onPlay(!playing)}
-          aria-label={playing ? "Stop sample" : `Play sample of ${speaker.display_name}`}
-          title={speaker.has_sample ? `${speaker.sample_seconds.toFixed(1)} s sample` : "No sample saved"}
-          data-testid="speaker-play"
-        >
-          {playing ? "■" : "▶"}
-        </button>
+        <SamplePlayer voice={speaker} label={speaker.display_name} />
         <div className="speaker-id">
-          <div className="speaker-name">{speaker.display_name}</div>
+          <button className="speaker-name speaker-open" onClick={onOpen} title="Manage this speaker’s voices" data-testid="speaker-open">
+            {speaker.display_name}
+          </button>
           <div className="muted small">
             {speaker.has_sample ? `${speaker.sample_seconds.toFixed(1)} s sample · ` : ""}
-            first heard {fmtDateTime(speaker.created_at)}
+            first heard {fmtDateTime(firstHeard(speaker))}
           </div>
         </div>
-        {speaker.has_sample && (
-          <audio
-            ref={audioRef}
-            preload="none"
-            src={api.speakerSampleUrl(speaker.id)}
-            onEnded={() => onPlay(false)}
-          />
-        )}
-      </div>
-      <form
-        className="speaker-name-form"
-        onSubmit={(e) => {
-          e.preventDefault();
-          void save();
-        }}
-      >
-        <input
-          className="input"
-          value={name}
-          placeholder="Name this speaker"
-          aria-label={`Name for ${speaker.display_name}`}
-          onChange={(e) => setName(e.target.value)}
-          data-testid="speaker-name-input"
-        />
-        <button className="btn btn-sm btn-primary" type="submit" disabled={!dirty || saving} data-testid="speaker-save">
-          {saving ? "Saving…" : "Save"}
+        <span className="spacer" />
+        <button className="btn btn-sm btn-ghost" onClick={onOpen}>
+          {speaker.voices.length > 1 ? `${speaker.voices.length} voices` : "Details"}
         </button>
-      </form>
+      </div>
+      <SpeakerNameForm speaker={speaker} onRenamed={onRenamed} />
       <div className="speaker-actions">
         <select
           className="select-inline"

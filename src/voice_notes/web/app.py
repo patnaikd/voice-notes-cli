@@ -300,9 +300,10 @@ class Server:
     # Views
 
     def speakers_payload(self) -> list[dict]:
-        return [{"id": s["id"], "name": s["name"], "display_name": self.registry.display_name(s["id"]),
-                 "sample_seconds": s["sample_seconds"], "created_at": s["created_at"], "has_sample": s["has_sample"]}
-                for s in self.registry.list()]
+        def voice(v: dict) -> dict:
+            return {key: v[key] for key in ("id", "name", "sample_seconds", "created_at", "has_sample", "has_profile")}
+        return [{**voice(s), "display_name": self.registry.display_name(s["id"]),
+                 "voices": [voice(v) for v in s["voices"]]} for s in self.registry.list()]
 
     def speakers_changed(self):
         if self._speakers_timer is None:  # debounce bursts of enrollment events
@@ -547,6 +548,13 @@ def create_app(server: Server) -> FastAPI:
         target = registry_call(server.registry.merge, source, target)
         return await speakers_updated({target})
 
+    @app.post("/api/speakers/split")
+    async def split_speaker(request: Request):
+        voice = (await json_body(request)).get("voice")
+        if not isinstance(voice, str):
+            raise HTTPException(400, "voice is required")
+        return await speakers_updated(set(registry_call(server.registry.split, voice)))
+
     @app.post("/api/speakers/{speaker_id}/name")
     async def name_speaker(speaker_id: str, request: Request):
         name = (await json_body(request)).get("name")
@@ -555,8 +563,7 @@ def create_app(server: Server) -> FastAPI:
 
     @app.delete("/api/speakers/{speaker_id}")
     async def forget_speaker(speaker_id: str):
-        registry_call(server.registry.forget, speaker_id)
-        return await speakers_updated({speaker_id})
+        return await speakers_updated(set(registry_call(server.registry.forget, speaker_id)))
 
     @app.get("/api/speakers/{speaker_id}/sample.wav")
     async def speaker_sample(speaker_id: str):

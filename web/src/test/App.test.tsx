@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
 import { createStore } from "../state/store";
-import { line, meeting, seg, snapshot } from "./fixtures";
+import { line, meeting, seg, snapshot, speaker, voice } from "./fixtures";
 
 function jsonResponse(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -141,10 +141,38 @@ describe("App", () => {
     act(() =>
       store.dispatch({
         type: "speakers",
-        speakers: [{ id: uuid, name: "Alice", display_name: "Alice", sample_seconds: 3, created_at: "2026-11-25T10:00:00-08:00", has_sample: true }],
+        speakers: [speaker(uuid, { name: "Alice" })],
       }),
     );
     expect(screen.getByTestId("live-line").textContent).toContain("Alice");
+  });
+
+  it("splits a merged voice out on the speaker's page and stays on the speaker", async () => {
+    const own = "aaaaaaaa-0000-4000-8000-000000000001";
+    const merged = "bbbbbbbb-0000-4000-8000-000000000002";
+    const after = [speaker(merged, { name: "Alice" }), speaker(own)];
+    fetchMock.mockImplementation(async (url: string) =>
+      url === "/api/speakers/split" ? jsonResponse(after) : jsonResponse({ detail: "not found" }, 404),
+    );
+    renderWith({ speakers: [speaker(own, { name: "Alice" }, [voice(merged, { name: "Al", has_profile: false })])] });
+    fireEvent.click(screen.getByTestId("tab-speakers"));
+    expect(screen.getByText("2 voices")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("speaker-open"));
+    const drawer = screen.getByTestId("speaker-drawer");
+    const rows = within(drawer).getAllByTestId("voice-row");
+    expect(rows.map((r) => r.dataset.voiceId)).toEqual([own, merged]);
+    expect(rows[1].textContent).toContain("was “Al”");
+    expect(rows[1].textContent).toContain("Merged before voices were kept");
+    // Splitting the voice behind the speaker's id: the page follows the remaining voice, which keeps the name.
+    fireEvent.click(within(rows[0]).getByTestId("split-voice-btn"));
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("confirm-btn"));
+    });
+    const call = fetchMock.mock.calls.find(([url]) => url === "/api/speakers/split")!;
+    expect(JSON.parse(call[1].body)).toEqual({ voice: own });
+    expect(within(screen.getByTestId("speaker-drawer")).getByRole("heading", { level: 2 }).textContent).toBe("Alice");
+    expect(screen.getAllByTestId("voice-row").map((r) => r.dataset.voiceId)).toEqual([merged]);
+    expect(screen.queryByTestId("split-voice-btn")).toBeNull();
   });
 
   it("collapses the side panel into a rail and remembers it", () => {

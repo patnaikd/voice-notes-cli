@@ -1207,6 +1207,18 @@ select:disabled {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.speaker-open {
+  display: block;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+.speaker-open:hover {
+  text-decoration: underline;
+}
 .speaker-name-form {
   display: flex;
   gap: 6px;

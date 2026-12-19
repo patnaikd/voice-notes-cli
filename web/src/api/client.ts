@@ -87,6 +87,7 @@ export const api = {
   nameSpeaker: (id: string, name: string) => request<unknown>("POST", `/api/speakers/${enc(id)}/name`, { name }),
   mergeSpeakers: (source: string, target: string) =>
     request<unknown>("POST", "/api/speakers/merge", { source, target }),
+  splitSpeaker: (voice: string) => request<Speaker[]>("POST", "/api/speakers/split", { voice }),
   forgetSpeaker: (id: string) => request<unknown>("DELETE", `/api/speakers/${enc(id)}`),
   exportDayUrl: (day: string) => `/api/export/day/${enc(day)}`,
   speakerSampleUrl: (id: string) => `/api/speakers/${enc(id)}/sample.wav`,

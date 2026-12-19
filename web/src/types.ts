@@ -54,13 +54,21 @@ export interface Line {
   speaker_uuid: string | null;
 }
 
-export interface Speaker {
+/** One enrolled voice. Merged voices keep the name they had as separate speakers. */
+export interface Voice {
   id: string;
   name: string | null;
-  display_name: string;
   sample_seconds: number;
   created_at: string;
   has_sample: boolean;
+  /** False for voices merged before voice profiles were kept; those are not recognized in new recordings. */
+  has_profile: boolean;
+}
+
+export interface Speaker extends Voice {
+  display_name: string;
+  /** The speaker's own voice first, then the voices merged into it. */
+  voices: Voice[];
 }
 
 export type RecorderState = "idle" | "starting" | "recording" | "stopping" | "restarting" | "error";

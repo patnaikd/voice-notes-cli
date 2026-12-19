@@ -1,7 +1,7 @@
 import Foundation
 import FluidAudio
 
-/// One enrolled voice. Records are created automatically for unknown speakers;
+/// One enrolled voice; several can belong to one speaker. Records are created automatically for unknown speakers;
 /// the Python CLI later adds a name (`voice-notes speakers name`).
 struct SpeakerRecord {
     var id: String
@@ -34,7 +34,9 @@ final class SpeakerStore {
             guard UUID(uuidString: id) != nil,
                   let data = try? Data(contentsOf: entry.appendingPathComponent("speaker.json")),
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
-            if let merged = json["merged_into"] as? String, !merged.isEmpty { continue }
+            // Voices merged into another speaker are loaded too: they keep their own embedding and UUID, and
+            // Python resolves `merged_into` when it looks up names. Merges made before voices were kept have
+            // no embedding and are skipped here.
             guard let numbers = json["embedding"] as? [Any] else { continue }
             let vector = numbers.compactMap { ($0 as? NSNumber)?.floatValue }
             guard vector.count == CampPlusEmbedder.embeddingDim else { continue }
@@ -127,8 +129,8 @@ final class SpeakerStore {
         try data.write(to: url, options: .atomic)
     }
 
-    /// Merge our fields into any existing speaker.json so a name added by the
-    /// CLI is never overwritten.
+    /// Merge our fields into any existing speaker.json so a name or merge
+    /// made by Python is never overwritten.
     private func save(_ id: String) throws {
         guard let record = records[id] else { return }
         let file = directory(id).appendingPathComponent("speaker.json")

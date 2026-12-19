@@ -84,11 +84,16 @@ def test_merging_and_forgetting_speakers_from_the_cli(tmp_path, capsys):
     assert cli.main(base + ["merge", "7c9e", "0f8f"]) == 0
     registry = SpeakerRegistry(speakers)
     assert registry.resolve(BOB) == ALICE
+    assert cli.main(base + ["list"]) == 0
+    assert "+ 7c9e6679  merged voice" in capsys.readouterr().out
+    assert cli.main(base + ["split", "7c9e"]) == 0
+    assert registry.resolve(BOB) == BOB
+    assert cli.main(base + ["merge", "7c9e", "0f8f"]) == 0
     assert cli.main(base + ["forget", "alice"]) == 1  # no terminal, so no silent deletion
     assert "without --yes" in capsys.readouterr().err
     assert (speakers / ALICE).exists()
     assert cli.main(base + ["forget", "alice", "--yes"]) == 0
-    assert not (speakers / ALICE).exists()
+    assert not (speakers / ALICE).exists() and not (speakers / BOB).exists()
 
 
 def test_play_without_sample_reports_a_clear_error(tmp_path, capsys):
@@ -157,3 +162,10 @@ def test_real_models_enroll_distinct_voices_and_recognize_them_again(tmp_path):
     # A second recording must recognize the same two voices instead of enrolling new ones.
     assert record("second") == 0
     assert {speaker["id"] for speaker in registry.list()} == {speaker["id"] for speaker in enrolled}
+    # A merged voice is still recognized under its own UUID, so splitting it later separates new lines too.
+    kept, merged = (speaker["id"] for speaker in enrolled)
+    registry.merge(merged, kept)
+    assert record("third") == 0
+    assert [voice["id"] for voice in registry.list()[0]["voices"]] == [kept, merged] and len(registry.list()) == 1
+    journal = next((tmp_path / "third").iterdir()) / "events.jsonl"
+    assert kept in journal.read_text() and merged in journal.read_text()

@@ -266,6 +266,9 @@ def manage_speakers(args):
         for speaker in speakers:
             print(f"{short_id(speaker['id']):<9} {(speaker['name'] or '(unnamed)')[:24]:<24} "
                   f"{speaker['sample_seconds']:>6.0f}s  {local_time(speaker['created_at'])}")
+            for voice in speaker["voices"][1:]:
+                print(f"  + {short_id(voice['id'])}  {'merged voice':<21} "
+                      f"{voice['sample_seconds']:>6.0f}s  {local_time(voice['created_at'])}")
         print(f"\nListen: voice-notes speakers play <ID>    Name: voice-notes speakers name <ID> \"Name\"")
     elif args.action == "play":
         identifier = registry.find(args.speaker)
@@ -283,6 +286,10 @@ def manage_speakers(args):
         registry.merge(source, target)
         print(f"Merged {short_id(source)} into {short_id(target)} ({registry.display_name(target)}).")
         corrected([target])
+    elif args.action == "split":
+        speaker, voice = registry.split(registry.find_voice(args.voice))
+        print(f"Split {short_id(voice)} ({registry.display_name(voice)}) out of {registry.display_name(speaker)}.")
+        corrected([speaker, voice])
     elif args.action == "forget":
         identifier = registry.find(args.speaker)
         label = f"{registry.display_name(identifier)} ({short_id(identifier)})"
@@ -292,9 +299,9 @@ def manage_speakers(args):
             if input(f"Permanently delete the voice data for {label}? [y/N] ").strip().lower() != "y":
                 print("Nothing deleted.")
                 return
-        registry.forget(identifier)
+        voices = registry.forget(identifier)
         print(f"Deleted {label}. Past transcripts will show this voice as an unknown speaker.")
-        corrected([identifier])
+        corrected(voices)
 
 
 def positive(value):
@@ -413,7 +420,7 @@ def main(argv=None):
     render = sub.add_parser("transcript", help="Re-render transcript.md from a journal using current speaker names")
     render.add_argument("journal", type=Path)
     render.add_argument("--title")
-    speakers = sub.add_parser("speakers", help="List, listen to, name, merge, or forget enrolled speakers")
+    speakers = sub.add_parser("speakers", help="List, listen to, name, merge, split, or forget enrolled speakers")
     speakers.add_argument("--meetings", type=Path,
                           help="Meetings folder whose transcripts are corrected when a speaker changes (default: meetings)")
     actions = speakers.add_subparsers(dest="action", required=True)
@@ -430,6 +437,8 @@ def main(argv=None):
     merge = actions.add_parser("merge", help="Merge a duplicate speaker into another")
     merge.add_argument("source", help="Speaker to remove")
     merge.add_argument("target", help="Speaker to keep")
+    split = actions.add_parser("split", help="Undo a merge: make one voice a speaker of its own again")
+    split.add_argument("voice", help="Voice ID shown by `speakers list`: UUID, unique prefix (4+ characters), or name")
     web = sub.add_parser("serve", help="Run the browser interface (all-day recording, segments, async notes)")
     web.add_argument("--host", default="127.0.0.1")
     web.add_argument("--port", type=int, help="Port (default: 8765)")

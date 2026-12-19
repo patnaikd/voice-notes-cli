@@ -610,6 +610,28 @@ def test_speaker_endpoints(serve, tmp_path):
     assert client.delete(f"/api/speakers/{identifier}").json() == []
 
 
+def test_split_speaker_corrects_transcripts(serve, tmp_path):
+    ids = [f"3f2a91c4-0000-4000-8000-00000000000{n}" for n in (1, 2)]
+    for identifier, name in zip(ids, ("Priya", "Sam")):
+        folder = tmp_path / "speakers" / identifier
+        folder.mkdir(parents=True)
+        (folder / "speaker.json").write_text(json.dumps(
+            {"name": name, "created_at": "2026-11-25T09:00:00+00:00", "embedding": [1.0, 0.0]}))
+    folder = write_segment(tmp_path / "meetings", "2026-11-24_10-00-00", [])
+    (folder / "events.jsonl").write_text("".join(json.dumps(
+        dict(type="segment", source="mic", id=f"u{n}", start=n, end=n + 1, text="Hello.", speaker_uuid=identifier)) + "\n"
+        for n, identifier in enumerate(ids)))
+    _, client = serve()
+    merged = client.post("/api/speakers/merge", json={"source": ids[1], "target": ids[0]}).json()
+    assert [[v["id"] for v in s["voices"]] for s in merged] == [ids]
+    assert (folder / "transcript.md").read_text().count("**Priya:**") == 2
+    assert client.post("/api/speakers/split", json={}).status_code == 400
+    split = client.post("/api/speakers/split", json={"voice": ids[1]}).json()
+    assert sorted(s["display_name"] for s in split) == ["Priya", "Sam"]
+    assert "**Sam:** Hello." in (folder / "transcript.md").read_text()
+    assert client.post("/api/speakers/split", json={"voice": ids[1]}).status_code == 400
+
+
 # Units
 
 

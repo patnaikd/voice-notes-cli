@@ -5,6 +5,10 @@ The Swift helper creates and updates one directory per speaker UUID:
     <root>/<uuid>/speaker.json   name, embedding, timestamps, optional merged_into
     <root>/<uuid>/sample.wav     up to 60 s of that speaker's speech
 
+Each directory is one voice. Merging speakers only points one at another with
+`merged_into`, so every voice keeps its embedding, sample and name and can be
+split out again. A speaker is a voice that is not merged into another one.
+
 Transcript journals store only UUIDs. Names are looked up when a transcript is
 rendered, so naming a speaker later corrects every past transcript.
 """
@@ -83,7 +87,7 @@ class SpeakerRegistry:
         atomic_write(self._directory(identifier) / "speaker.json", json.dumps(data, indent=2) + "\n")
 
     def resolve(self, identifier: str) -> str:
-        """Follow merge tombstones to the surviving speaker."""
+        """Follow `merged_into` links to the speaker a voice belongs to."""
         seen = set()
         current = identifier.lower()
         while current not in seen:
@@ -102,28 +106,47 @@ class SpeakerRegistry:
         return name if isinstance(name, str) and name.strip() else short_id(identifier)
 
     def list(self) -> list[dict]:
-        speakers = []
-        if not self.root.is_dir():
-            return speakers
-        for entry in sorted(self.root.iterdir()):
-            if not is_uuid(entry.name):
-                continue
-            data = self.read(entry.name)
-            if not data or is_uuid(data.get("merged_into")):
-                continue
-            sample = entry / "sample.wav"
-            speakers.append({
-                "id": entry.name.lower(), "name": data.get("name"),
+        """Every speaker with its `voices`: the speaker's own voice first, then the voices merged into it."""
+        records = {}
+        if self.root.is_dir():
+            for entry in sorted(self.root.iterdir()):
+                data = self.read(entry.name) if is_uuid(entry.name) else None
+                if data:
+                    records[entry.name.lower()] = data
+        groups: dict[str, list[dict]] = {}
+        for identifier, data in records.items():
+            groups.setdefault(self.resolve(identifier), []).append({
+                "id": identifier, "name": data.get("name"),
                 "created_at": data.get("created_at"), "updated_at": data.get("updated_at"),
                 "sample_seconds": float(data.get("sample_seconds") or 0),
-                "has_sample": sample.is_file(),
+                "has_sample": self.sample_path(identifier).is_file(),
+                # Voices merged by older versions kept no voice profile, so they are not recognized any more.
+                "has_profile": isinstance(data.get("embedding"), list),
             })
+        speakers = []
+        for identifier, voices in groups.items():
+            if identifier not in records or is_uuid(records[identifier].get("merged_into")):
+                continue
+            voices.sort(key=lambda voice: (voice["id"] != identifier, voice["created_at"] or ""))
+            speakers.append({**voices[0], "voices": voices})
         return sorted(speakers, key=lambda speaker: speaker.get("created_at") or "")
+
+    def voices(self, identifier: str) -> list[str]:
+        """The ids of every voice of the speaker that `identifier` belongs to, the speaker's own first."""
+        identifier = self.resolve(identifier)
+        return next(([voice["id"] for voice in speaker["voices"]] for speaker in self.list()
+                     if speaker["id"] == identifier), [])
 
     def find(self, reference: str) -> str:
         """Resolve a full UUID, a unique UUID prefix, or a unique name."""
+        return self._find(reference, self.list(), "speaker")
+
+    def find_voice(self, reference: str) -> str:
+        """Like `find`, but also finds voices that were merged into a speaker."""
+        return self._find(reference, [voice for speaker in self.list() for voice in speaker["voices"]], "voice")
+
+    def _find(self, reference: str, candidates: list[dict], kind: str) -> str:
         reference = reference.strip().lower()
-        candidates = self.list()
         exact = [s["id"] for s in candidates if s["id"] == reference]
         if exact:
             return exact[0]
@@ -131,9 +154,9 @@ class SpeakerRegistry:
         if not matches:
             matches = [s["id"] for s in candidates if (s["name"] or "").lower() == reference]
         if not matches:
-            raise ValueError(f"No speaker matches {reference!r}. Run: voice-notes speakers list")
+            raise ValueError(f"No {kind} matches {reference!r}. Run: voice-notes speakers list")
         if len(matches) > 1:
-            raise ValueError(f"{reference!r} matches {len(matches)} speakers; use more of the UUID")
+            raise ValueError(f"{reference!r} matches {len(matches)} {kind}s; use more of the UUID")
         return matches[0]
 
     def set_name(self, identifier: str, name: str) -> str:
@@ -142,42 +165,73 @@ class SpeakerRegistry:
         if data is None:
             raise ValueError(f"Unknown speaker {identifier}")
         data["name"] = clean_name(name)
+        data.pop("name_from", None)
         self._write(identifier, data)
         return identifier
 
     def merge(self, source: str, target: str) -> str:
+        """Make `source` one of the voices of `target`. Its embedding, sample and name are kept: the helper goes
+        on recognizing it as a voice of its own, and `split` can take it out again."""
         source, target = self.resolve(source), self.resolve(target)
         if source == target:
             raise ValueError("Choose two different speakers to merge")
         source_data, target_data = self.read(source), self.read(target)
         if source_data is None or target_data is None:
             raise ValueError("Both speakers must exist")
-        weight_a = float(source_data.get("embedding_seconds") or 0)
-        weight_b = float(target_data.get("embedding_seconds") or 0)
-        vector_a, vector_b = source_data.get("embedding"), target_data.get("embedding")
-        if (isinstance(vector_a, list) and isinstance(vector_b, list)
-                and len(vector_a) == len(vector_b) and weight_a + weight_b > 0):
-            combined = [(a * weight_a + b * weight_b) / (weight_a + weight_b) for a, b in zip(vector_a, vector_b)]
-            norm = sum(value * value for value in combined) ** 0.5 or 1.0
-            target_data["embedding"] = [value / norm for value in combined]
-            target_data["embedding_seconds"] = min(weight_a + weight_b, 120.0)
         if not (target_data.get("name") or "").strip() and source_data.get("name"):
-            target_data["name"] = source_data["name"]
-        self._write(target, target_data)
-        # Keep a tombstone so journals that mention the old UUID still resolve.
-        source_data.update(merged_into=target, embedding=None)
+            # Remember where the name came from, so splitting that voice out gives the name back.
+            target_data.update(name=source_data["name"], name_from=source)
+            self._write(target, target_data)
+        source_data["merged_into"] = target
         self._write(source, source_data)
-        (self._directory(source) / "sample.wav").unlink(missing_ok=True)
         return target
 
-    def forget(self, identifier: str) -> None:
-        """Delete a speaker's voice data. Old transcripts show it as unknown."""
-        directory = self._directory(self.resolve(identifier))
-        if not directory.is_dir():
+    def split(self, voice: str) -> tuple[str, str]:
+        """Make one voice a speaker of its own again; returns (the speaker it left, the voice).
+
+        Splitting out the voice that a speaker's id belongs to hands the name and the other voices to the
+        next voice, because journals identify lines by voice."""
+        voice = voice.lower()
+        data = self.read(voice)
+        if data is None:
+            raise ValueError(f"Unknown voice {voice}")
+        speaker = self.resolve(voice)
+        others = [other for other in self.voices(speaker) if other != voice]
+        if not others:
+            raise ValueError("This is the speaker's only voice")
+        speaker_data = self.read(speaker)
+        name_from = speaker_data.pop("name_from", None)
+        keep = others[0]
+        if voice == speaker:
+            heir = self.read(keep)
+            heir.pop("merged_into", None)
+            heir["name"] = speaker_data.get("name")
+            self._write(keep, heir)
+            data["name"] = None
+            data.pop("name_from", None)
+        elif name_from == voice:
+            speaker_data["name"] = None
+            self._write(speaker, speaker_data)
+        # Voices merged into the one that leaves stay with the speaker.
+        for other in others[1:] if voice == speaker else others:
+            other_data = self.read(other)
+            if other != keep and (other_data.get("merged_into") or "").lower() != keep:
+                self._write(other, {**other_data, "merged_into": keep})
+        data.pop("merged_into", None)
+        self._write(voice, data)
+        return keep, voice
+
+    def forget(self, identifier: str) -> list[str]:
+        """Delete the data of all of a speaker's voices; returns their ids. Old transcripts show them as unknown."""
+        voices = self.voices(identifier)
+        if not voices:
             raise ValueError(f"Unknown speaker {identifier}")
-        for path in directory.iterdir():
-            path.unlink()
-        directory.rmdir()
+        for voice in reversed(voices):  # the speaker itself last, so an interrupted deletion can be repeated
+            directory = self._directory(voice)
+            for path in directory.iterdir():
+                path.unlink()
+            directory.rmdir()
+        return voices
 
 
 class CachedNames:
