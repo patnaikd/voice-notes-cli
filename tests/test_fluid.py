@@ -149,7 +149,7 @@ def test_real_models_enroll_distinct_voices_and_recognize_them_again(tmp_path):
 
     def record(output):
         return cli.main(["--speakers-dir", str(speakers), "record", "--engine", "fluid", "--no-refine",
-                         "--input-file", str(meeting), "--output", str(tmp_path / output), "--ui", "plain"])
+                         "--input-file", str(meeting), "--output", str(tmp_path / output)])
 
     assert record("first") == 0
     registry = SpeakerRegistry(speakers)
