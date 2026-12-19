@@ -75,6 +75,7 @@ interface Segment {
     previous_segment_id: string | null;
   };
   error: string | null;
+  last_spoken?: Record<string, string>;  // voice UUID -> ISO end of its last line in this segment
 }
 type NotesStatus = "none" | "queued" | "running" | "done" | "failed" | "skipped";
 interface Meeting {
@@ -101,8 +102,8 @@ interface Line {              // finalized transcript line
   speaker: string;            // display label (registry name, or the 8-character ID "3f2a91c4" for an unnamed voice, "Microphone", "Remote audio")
   speaker_uuid: string | null;
 }
-interface Voice { id: string; name: string | null; sample_seconds: number; created_at: string; has_sample: boolean; has_profile: boolean; }
-interface Speaker extends Voice { display_name: string; voices: Voice[]; }   // voices: its own first, then merged ones
+interface Voice { id: string; name: string | null; sample_seconds: number; created_at: string; has_sample: boolean; has_profile: boolean; last_spoken_at: string | null; }
+interface Speaker extends Voice { display_name: string; voices: Voice[]; }   // voices: its own first, then merged ones. Speaker lists are sorted by last_spoken_at (created_at if null), newest first
 type RecorderState = "idle" | "starting" | "recording" | "stopping" | "restarting" | "error";
 interface Recorder {
   state: RecorderState;
@@ -210,7 +211,7 @@ Every message is `{"type": string, ...}`. On connect the server sends a `snapsho
   1. **Header / recorder bar**: Start / Stop / Split now buttons, state badge, engine + source + mic selectors (disabled while recording), current segment start and a countdown to `next_boundary_at`, mic and system level meters (smooth, dB scale -60..0), connection indicator (live / reconnecting).
   2. **Live panel**: partial text per source (greyed), finalized lines for the current segment with timestamp, speaker label and text. Auto-scroll unless the user scrolled up ("Jump to live" button).
   3. **Timeline / meetings list** grouped by day: each meeting is a card showing title (inline rename), time range, segment chips (with status, line count, continuation verdict + reason tooltip), notes status. Checkbox select + **Merge selected**, **Split** on merged meetings, **Regenerate notes**, **Delete selected**. Meetings tagged empty show an **Empty** badge, and the **Empty (n)** button filters the list to them, with **Select all**. Clicking a meeting opens a detail drawer with tabs Notes (rendered Markdown) / Transcript.
-  4. **Side tabs**: **Speakers** (list, ▶ play sample via `<audio>`, name input, merge, forget with confirm dialog; clicking a speaker opens a drawer with its voices, where each can be played and split out), **Health** (all `Health` fields, warnings highlighted, helper restarts, recent activity log, jobs list).
+  4. **Side tabs**: **Speakers** (search box, list with the latest speaker first, ▶ play sample via `<audio>`, name input, merge, forget with confirm dialog; clicking a speaker opens a drawer with its voices, where each can be played and split out), **Health** (all `Health` fields, warnings highlighted, helper restarts, recent activity log, jobs list).
 - State management: one reducer fed by WS messages, with upserts keyed by id. The UI must stay responsive all day: cap live lines at 300 and activity at 100, and throttle meter rendering with `requestAnimationFrame`.
 - Plain CSS (CSS variables, light and dark via `prefers-color-scheme`). Dependencies: react, react-dom, react-markdown only (+ dev: vite, typescript, @vitejs/plugin-react, vitest, @testing-library/react, jsdom).
 - `vite.config.ts`: `build.outDir = "../src/voice_notes/web/static"`, `emptyOutDir: true`; dev proxy for `/api` and `/ws` (ws: true) to `http://127.0.0.1:8765`.

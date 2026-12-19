@@ -1169,6 +1169,10 @@ select:disabled {
 .speakers > p {
   margin: 0 0 10px;
 }
+.speaker-search {
+  width: 100%;
+  margin-bottom: 10px;
+}
 .speaker-list {
   list-style: none;
   margin: 0;

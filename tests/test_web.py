@@ -610,6 +610,41 @@ def test_speaker_endpoints(serve, tmp_path):
     assert client.delete(f"/api/speakers/{identifier}").json() == []
 
 
+def test_speakers_are_sorted_by_when_they_last_spoke(serve, tmp_path):
+    early, late, merged, silent = (f"3f2a91c4-0000-4000-8000-00000000000{n}" for n in (1, 2, 3, 4))
+    for identifier in (early, late, merged, silent):
+        folder = tmp_path / "speakers" / identifier
+        folder.mkdir(parents=True)
+        (folder / "speaker.json").write_text(json.dumps({"name": None, "created_at": "2026-11-20T09:00:00+00:00"}))
+
+    def spoken(name, *voices):
+        (write_segment(tmp_path / "meetings", name, []) / "events.jsonl").write_text("".join(json.dumps(
+            dict(type="segment", source="mic", id=f"u{n}", start=n, end=n + 1, text="Hi.", speaker_uuid=v)) + "\n"
+            for n, v in enumerate(voices)))
+    spoken("2026-11-24_10-00-00", late, early)
+    spoken("2026-11-25_10-00-00", late)
+    spoken("2026-11-26_10-00-00", merged)
+    server, client = serve()
+    ids = lambda: [s["id"] for s in client.get("/api/speakers").json()]
+    assert ids() == [merged, late, early, silent]
+    speakers = client.get("/api/speakers").json()
+    assert datetime.fromisoformat(speakers[2]["last_spoken_at"]).timestamp() == local("2026-11-24 10:00:02")
+    assert speakers[3]["last_spoken_at"] is None
+    # A merged voice counts for its speaker.
+    client.post("/api/speakers/merge", json={"source": merged, "target": early})
+    assert ids() == [early, late, silent]
+    # An index written before last_spoken existed is filled in on the next start.
+    for segment in server.store.segments.values():
+        del segment["last_spoken"]
+    assert server.store.voices_last_spoken() == {}
+    server.store.index_last_spoken()
+    assert ids() == [early, late, silent]
+    # Deleting the latest meeting changes the order.
+    latest = server.store.segments["2026-11-26_10-00-00"]["meeting_id"]
+    assert client.delete(f"/api/meetings/{latest}").status_code == 200
+    assert ids() == [late, early, silent]
+
+
 def test_split_speaker_corrects_transcripts(serve, tmp_path):
     ids = [f"3f2a91c4-0000-4000-8000-00000000000{n}" for n in (1, 2)]
     for identifier, name in zip(ids, ("Priya", "Sam")):

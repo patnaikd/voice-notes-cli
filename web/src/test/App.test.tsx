@@ -147,6 +147,30 @@ describe("App", () => {
     expect(screen.getByTestId("live-line").textContent).toContain("Alice");
   });
 
+  it("lists speakers in the server's order and filters them by name or ID", () => {
+    const ids = ["cccccccc", "aaaaaaaa", "bbbbbbbb"].map((s) => `${s}-0000-4000-8000-000000000001`);
+    renderWith({
+      speakers: [
+        speaker(ids[0], { name: "Zoe", last_spoken_at: "2026-11-25T12:00:00-08:00" }),
+        speaker(ids[1]),
+        speaker(ids[2], { name: "Bob" }, [voice("dddddddd-0000-4000-8000-000000000001", { name: "Robert" })]),
+      ],
+    });
+    fireEvent.click(screen.getByTestId("tab-speakers"));
+    const shown = () => screen.queryAllByTestId("speaker-row").map((r) => r.dataset.speakerId);
+    expect(shown()).toEqual(ids);
+    expect(screen.getAllByTestId("speaker-row")[0].textContent).toContain("last spoke");
+    const search = screen.getByTestId("speaker-search");
+    for (const [query, expected] of [[" zo", ids[0]], ["AAAA", ids[1]], ["robert", ids[2]], ["dddd", ids[2]]] as const) {
+      fireEvent.change(search, { target: { value: query } });
+      expect(shown()).toEqual([expected]);
+    }
+    fireEvent.change(search, { target: { value: "nobody" } });
+    expect(screen.getByText("No speaker matches “nobody”.")).toBeTruthy();
+    fireEvent.keyDown(search, { key: "Escape" });
+    expect(shown()).toEqual(ids);
+  });
+
   it("splits a merged voice out on the speaker's page and stays on the speaker", async () => {
     const own = "aaaaaaaa-0000-4000-8000-000000000001";
     const merged = "bbbbbbbb-0000-4000-8000-000000000002";

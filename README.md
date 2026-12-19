@@ -162,7 +162,7 @@ uv run voice-notes speakers split 9c01           # undo that merge
 uv run voice-notes speakers forget 9c01          # delete a speaker and all its voices
 ```
 
-In the web interface the **Speakers** tab does the same: play a sample, type a name, or merge a voice into another.
+In the web interface the **Speakers** tab does the same, with the person who spoke last at the top and a search box for names and IDs: play a sample, type a name, or merge a voice into another.
 
 Merging keeps every voice: each one still has its own sample, and the helper goes on recognizing it separately. Click a speaker in the **Speakers** tab to see its voices, listen to each, and **Split out** one that was merged by mistake; past transcripts are corrected. Voices merged before this version kept no voice profile or sample. They can be split out of past transcripts, but are enrolled again as a new speaker when next heard.
 

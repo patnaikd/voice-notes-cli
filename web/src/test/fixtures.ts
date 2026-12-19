@@ -53,6 +53,7 @@ export function voice(id: string, over: Partial<Voice> = {}): Voice {
     created_at: "2026-11-25T10:00:00-08:00",
     has_sample: true,
     has_profile: true,
+    last_spoken_at: null,
     ...over,
   };
 }

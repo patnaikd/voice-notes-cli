@@ -364,6 +364,7 @@ class Store:
             events = read_segments(journal)
         atomic_write(directory / "transcript.md", render_transcript(events, title, registry))
         segment["line_count"] = sum(1 for event in events if event["text"].strip())
+        segment["last_spoken"] = last_spoken(events, epoch(segment["started_at"]))
         segment["status"] = "closed" if segment["line_count"] else "empty"
         if not segment["ended_at"]:
             # Recovery: the journal's last write is the best end estimate.
@@ -372,6 +373,25 @@ class Store:
         info = read_json(metadata, {}) if metadata.exists() else {}
         info.update(segment_end=segment["ended_at"])
         atomic_write(metadata, json.dumps(info, indent=2) + "\n")
+
+    def index_last_spoken(self) -> None:
+        """Fill in `last_spoken` for segments indexed before it existed."""
+        for segment in self.segments.values():
+            if "last_spoken" not in segment and segment["status"] not in OPEN:
+                try:
+                    events = read_segments(self.segment_dir(segment["id"]) / "events.jsonl")
+                except (OSError, ValueError):
+                    events = []
+                segment["last_spoken"] = last_spoken(events, epoch(segment["started_at"]))
+
+    def voices_last_spoken(self) -> dict[str, str]:
+        """When each voice was last heard, over every segment."""
+        latest: dict[str, str] = {}
+        for segment in self.segments.values():
+            for voice, at in (segment.get("last_spoken") or {}).items():
+                if voice not in latest or epoch(at) > epoch(latest[voice]):
+                    latest[voice] = at
+        return latest
 
     def import_folders(self, registry=None) -> list[str]:
         """Index CLI recordings (and orphaned segment folders) as closed one-segment meetings."""
@@ -398,6 +418,16 @@ class Store:
             meeting["tag"] = "empty" if segment["status"] == "empty" else None
             imported.append(segment["id"])
         return imported
+
+
+def last_spoken(events: list[dict], segment_start: float) -> dict[str, str]:
+    """Wall-clock end of each voice's last line."""
+    latest: dict[str, float] = {}
+    for event in events:
+        voice = event.get("speaker_uuid")
+        if voice and event["text"].strip():
+            latest[voice.lower()] = max(latest.get(voice.lower(), 0.0), event["end"])
+    return {voice: iso(segment_start + end) for voice, end in latest.items()}
 
 
 def line_payload(segment_id: str, event: dict, segment_start: float, registry=None) -> dict:

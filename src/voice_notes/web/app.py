@@ -157,6 +157,7 @@ class Server:
     async def startup(self):
         store = self.store
         imported = await asyncio.to_thread(store.import_folders, self.registry)
+        await asyncio.to_thread(store.index_last_spoken)
         if imported:
             self.activity("info", f"Imported {len(imported)} existing recording(s) into the index")
         recovered = [s for s in store.ordered_segments() if s["status"] in OPEN]
@@ -290,6 +291,7 @@ class Server:
         trash = await asyncio.to_thread(self.store.trash_folders, meeting_id, segment_ids)
         self.store.forget_meeting(meeting_id, segment_ids)
         self.store.save_index()
+        self.speakers_changed()
         # Meeting first: an open detail view then stops refetching before its segments vanish.
         self.hub.broadcast("meeting_removed", id=meeting_id)
         for segment_id in segment_ids:
@@ -300,17 +302,35 @@ class Server:
     # Views
 
     def speakers_payload(self) -> list[dict]:
-        def voice(v: dict) -> dict:
-            return {key: v[key] for key in ("id", "name", "sample_seconds", "created_at", "has_sample", "has_profile")}
-        return [{**voice(s), "display_name": self.registry.display_name(s["id"]),
-                 "voices": [voice(v) for v in s["voices"]]} for s in self.registry.list()]
+        """Speakers, the one who spoke last first. A voice without transcript lines counts from its enrollment."""
+        spoken = self.store.voices_last_spoken()
 
-    def speakers_changed(self):
-        if self._speakers_timer is None:  # debounce bursts of enrollment events
-            def send():
-                self._speakers_timer = None
-                self.hub.broadcast("speakers", speakers=self.speakers_payload())
-            self._speakers_timer = asyncio.get_running_loop().call_later(1.0, send)
+        def voice(v: dict) -> dict:
+            return {**{key: v[key] for key in ("id", "name", "sample_seconds", "created_at", "has_sample", "has_profile")},
+                    "last_spoken_at": spoken.get(v["id"])}
+
+        def time_of(v: dict) -> float:
+            return epoch(v["last_spoken_at"] or v["created_at"] or iso(0))
+        speakers = []
+        for speaker in self.registry.list():
+            voices = [voice(v) for v in speaker["voices"]]
+            speakers.append({**voices[0], "display_name": self.registry.display_name(speaker["id"]), "voices": voices,
+                             "last_spoken_at": max((v["last_spoken_at"] for v in voices if v["last_spoken_at"]),
+                                                   key=epoch, default=None)})
+        return sorted(speakers, key=lambda s: max(map(time_of, s["voices"])), reverse=True)
+
+    def speakers_changed(self, delay: float = 1.0):
+        """Broadcast the speakers soon, together with other changes until then; the earliest request wins."""
+        loop = asyncio.get_running_loop()
+        if self._speakers_timer is not None:
+            if self._speakers_timer.when() <= loop.time() + delay:
+                return
+            self._speakers_timer.cancel()
+
+        def send():
+            self._speakers_timer = None
+            self.hub.broadcast("speakers", speakers=self.speakers_payload())
+        self._speakers_timer = loop.call_later(delay, send)
 
     def snapshot(self) -> dict:
         store = self.store
@@ -495,6 +515,7 @@ def create_app(server: Server) -> FastAPI:
         store.refresh_meeting(meeting)
         for segment in segments:
             server.hub.broadcast("segment", segment=segment)
+        server.speakers_changed()
         # Existing notes no longer match the transcript; the user regenerates them when ready.
         server.update_meeting(meeting, notes_stale=meeting["notes_status"] in ("done", "failed"),
                               tag="empty" if store.is_silent(meeting) else meeting.get("tag"))

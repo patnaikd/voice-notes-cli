@@ -17,16 +17,14 @@ export function SpeakersPanel() {
   const speakers = useAppState((s) => s.speakers);
   const dispatch = useDispatch();
   const [pending, setPending] = useState<Pending | null>(null);
+  const [query, setQuery] = useState("");
   const [openVoice, setOpenVoice] = useState<string | null>(null);
   const closeDrawer = useCallback(() => setOpenVoice(null), []);
   // Looked up by voice, so the page follows a speaker that is merged into another one.
   const open = openVoice ? speakers.find((s) => s.voices.some((v) => v.id === openVoice)) : undefined;
 
-  const sorted = [...speakers].sort((a, b) => {
-    // Unnamed speakers first: they are the ones that need attention.
-    if (!a.name !== !b.name) return a.name ? 1 : -1;
-    return a.display_name.localeCompare(b.display_name);
-  });
+  // The server sends speakers in the order they last spoke, newest first.
+  const shown = speakers.filter((s) => matchesSpeaker(s, query));
 
   const refresh = async () => {
     try {
@@ -84,12 +82,23 @@ export function SpeakersPanel() {
       <p className="muted small">
         Listen to a sample, then name the speaker. Naming or merging corrects past transcripts.
       </p>
+      <input
+        type="search"
+        className="input speaker-search"
+        value={query}
+        placeholder="Search speakers"
+        aria-label="Search speakers by name or ID"
+        onChange={(e) => setQuery(e.target.value)}
+        onKeyDown={(e) => e.key === "Escape" && setQuery("")}
+        data-testid="speaker-search"
+      />
+      {shown.length === 0 && <div className="empty">No speaker matches “{query.trim()}”.</div>}
       <ul className="speaker-list">
-        {sorted.map((sp) => (
+        {shown.map((sp) => (
           <SpeakerRow
             key={sp.id}
             speaker={sp}
-            others={sorted}
+            others={speakers}
             onOpen={() => setOpenVoice(sp.id)}
             onForget={() => setPending({ kind: "forget", speaker: sp })}
             onMerge={(target) => setPending({ kind: "merge", source: sp, target })}
@@ -100,7 +109,7 @@ export function SpeakersPanel() {
       {open && (
         <SpeakerDrawer
           speaker={open}
-          others={sorted.filter((s) => s.id !== open.id)}
+          others={speakers.filter((s) => s.id !== open.id)}
           onClose={closeDrawer}
           onRenamed={refresh}
           onMerge={(source) => setPending({ kind: "merge", source, target: open })}
@@ -155,6 +164,16 @@ export function SpeakersPanel() {
   );
 }
 
+/** Matches part of a name (also the former name of a merged voice) or the start of a voice ID. */
+export function matchesSpeaker(speaker: Speaker, query: string): boolean {
+  const q = query.trim().toLowerCase();
+  return (
+    !q ||
+    speaker.display_name.toLowerCase().includes(q) ||
+    speaker.voices.some((v) => v.id.toLowerCase().startsWith(q) || (v.name ?? "").toLowerCase().includes(q))
+  );
+}
+
 const SpeakerRow = memo(function SpeakerRow({
   speaker,
   others,
@@ -182,7 +201,9 @@ const SpeakerRow = memo(function SpeakerRow({
           </button>
           <div className="muted small">
             {speaker.has_sample ? `${speaker.sample_seconds.toFixed(1)} s sample · ` : ""}
-            first heard {fmtDateTime(firstHeard(speaker))}
+            {speaker.last_spoken_at
+              ? `last spoke ${fmtDateTime(speaker.last_spoken_at)}`
+              : `first heard ${fmtDateTime(firstHeard(speaker))}`}
           </div>
         </div>
         <span className="spacer" />

@@ -20,6 +20,8 @@ export interface Segment {
   engine: string;
   continuation: Continuation | null;
   error: string | null;
+  /** When each voice (by UUID) last spoke in this segment. */
+  last_spoken?: Record<string, string>;
 }
 
 export type NotesStatus = "none" | "queued" | "running" | "done" | "failed" | "skipped";
@@ -63,6 +65,8 @@ export interface Voice {
   has_sample: boolean;
   /** False for voices merged before voice profiles were kept; those are not recognized in new recordings. */
   has_profile: boolean;
+  /** End of the last transcript line, or null when no transcript mentions the voice. */
+  last_spoken_at: string | null;
 }
 
 export interface Speaker extends Voice {

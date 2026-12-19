@@ -47,6 +47,7 @@ export function SpeakerDrawer({
             <h2>{speaker.display_name}</h2>
             <div className="muted small">
               {count} {count === 1 ? "voice" : "voices"} · first heard {fmtDateTime(firstHeard(speaker))}
+              {speaker.last_spoken_at && ` · last spoke ${fmtDateTime(speaker.last_spoken_at)}`}
             </div>
           </div>
           <div className="drawer-actions">
@@ -124,6 +125,7 @@ function VoiceRow({ voice, speaker, onSplit }: { voice: Voice; speaker: Speaker;
           <div className="muted small">
             {voice.has_sample ? `${voice.sample_seconds.toFixed(1)} s sample · ` : ""}
             first heard {fmtDateTime(voice.created_at)}
+            {voice.last_spoken_at && ` · last spoke ${fmtDateTime(voice.last_spoken_at)}`}
           </div>
           {!voice.has_profile && (
             <div className="muted small">
