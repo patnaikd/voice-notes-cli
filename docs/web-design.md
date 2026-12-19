@@ -86,7 +86,7 @@ interface Meeting {
   ended_at: string | null;
   notes_status: NotesStatus;
   notes_error: string | null;
-  notes_stale?: boolean;      // transcript lines were deleted after these notes were written
+  notes_stale?: boolean;      // transcript lines were deleted, or the meeting was split, after these notes were written
   merged_by: null | "user" | "auto";
   auto_merge_reason: string | null;
   tag?: null | "empty";       // "empty" = no speech, or nothing meaningful in the transcript
@@ -172,6 +172,7 @@ Every message is `{"type": string, ...}`. On connect the server sends a `snapsho
 | `PATCH /api/meetings/{id}` | `{title}` → `Meeting` |
 | `POST /api/meetings/merge` | `{meeting_ids: string[]}` (2+). Result keeps the earliest meeting's id and title, `merged_by:"user"`, re-queues notes → `Meeting` |
 | `POST /api/meetings/{id}/split` | split a merged meeting back into one meeting per segment; each gets notes re-queued unless its single-segment notes already exist → `Meeting[]` |
+| `POST /api/meetings/{id}/split` with `{at: {segment_id, source, id}, regenerate_notes: boolean}` | that line starts a new meeting → `[Meeting, Meeting]`. A segment with lines on both sides is cut: the later lines are copied to a new segment folder (times relative to its start), then `delete` events are appended to the old journal. With `regenerate_notes: false` the first part keeps the existing notes as `notes_stale`, and the new meeting has none. 400 if nothing was said before the line, 409 while that segment is recording |
 | `DELETE /api/meetings/{id}` | moves the meeting's segment folders (and `merged/<id>/`) to `trash/<time>_<id>/`, removes it from the index, broadcasts `segment_removed` + `meeting_removed` → `{deleted, trash}`. 409 while recording or while its notes are being generated |
 | `POST /api/meetings/{id}/lines/delete` | `{lines: [{segment_id, source, id}]}` appends `{"type":"delete","source","id"}` events to each segment journal (append-only), re-renders `transcript.md`, sets `notes_stale` when notes exist → `{meeting, segments}`. 409 while a segment is recording |
 | `GET /api/export/day/{YYYY-MM-DD}` | `text/markdown` attachment `voice-notes-<day>.md`: every meeting that started that local day, in order, with its notes (headings nested under the meeting title). 404 when the day has no meetings |

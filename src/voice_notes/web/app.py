@@ -279,6 +279,28 @@ class Server:
                 self.enqueue_notes(meeting)
         return meetings
 
+    def split_meeting_at(self, meeting_id: str, line: dict, regenerate_notes: bool) -> list[dict]:
+        """Make `line` the start of a new meeting, and write notes for both parts again if asked to."""
+        store = self.store
+        if store.segments.get(line["segment_id"], {}).get("status") in OPEN:
+            raise RuntimeError("This part can be split once the segment has finished recording")
+        waiting = any(job["kind"] == "notes" and job["target"] == meeting_id and job["status"] == "queued"
+                      for job in self.jobs.jobs)
+        parts = store.split_at(meeting_id, line["segment_id"], line["source"], line["id"], self.registry)
+        store.save_index()
+        # The new meeting first: its segments then never refer to a meeting the browser does not know.
+        for meeting in reversed(parts):
+            self.hub.broadcast("meeting", meeting=meeting)
+            for segment_id in meeting["segment_ids"]:
+                self.hub.broadcast("segment", segment=store.segments[segment_id])
+        for meeting in parts:
+            # Notes that were already queued for the meeting are still written, now for its first part.
+            if regenerate_notes or (waiting and meeting["id"] == meeting_id):
+                self.enqueue_notes(meeting)
+        self.speakers_changed()
+        self.activity("info", f"Split “{parts[0]['title']}”: “{parts[1]['title']}” is now a separate meeting")
+        return list(parts)
+
     async def delete_meeting(self, meeting_id: str) -> Path:
         meeting = self.store.meetings[meeting_id]
         if any(self.store.segments[i]["status"] in OPEN for i in meeting["segment_ids"]):
@@ -474,10 +496,22 @@ def create_app(server: Server) -> FastAPI:
         return server.merge_meetings(ids, "user")
 
     @app.post("/api/meetings/{meeting_id}/split")
-    async def split_meeting(meeting_id: str):
+    async def split_meeting(meeting_id: str, request: Request):
         meeting_or_404(meeting_id)
+        body = await json_body(request)
+        line, regenerate = body.get("at"), body.get("regenerate_notes")
         try:
-            return server.split_meeting(meeting_id)
+            if line is None:
+                return server.split_meeting(meeting_id)
+            if not isinstance(line, dict) or not all(isinstance(line.get(k), str) for k in ("segment_id", "source", "id")):
+                raise HTTPException(400, "at must be a {segment_id, source, id} object")
+            if not isinstance(regenerate, bool):
+                raise HTTPException(400, "regenerate_notes must be true or false")
+            return server.split_meeting_at(meeting_id, line, regenerate)
+        except KeyError as error:
+            raise HTTPException(404, error.args[0])
+        except RuntimeError as error:
+            raise HTTPException(409, str(error))
         except ValueError as error:
             raise HTTPException(400, str(error))
 

@@ -5,6 +5,7 @@ export function ConfirmDialog({
   body,
   confirmLabel,
   danger,
+  alternative,
   onConfirm,
   onCancel,
 }: {
@@ -12,6 +13,8 @@ export function ConfirmDialog({
   body: ReactNode;
   confirmLabel: string;
   danger?: boolean;
+  /** A second way to go ahead, shown before the main one. */
+  alternative?: { label: string; onClick: () => void };
   onConfirm: () => void;
   onCancel: () => void;
 }) {
@@ -37,6 +40,11 @@ export function ConfirmDialog({
           <button className="btn" ref={cancelRef} onClick={onCancel}>
             Cancel
           </button>
+          {alternative && (
+            <button className="btn" onClick={alternative.onClick} data-testid="confirm-alternative">
+              {alternative.label}
+            </button>
+          )}
           <button className={`btn ${danger ? "btn-danger" : "btn-primary"}`} onClick={onConfirm} data-testid="confirm-btn">
             {confirmLabel}
           </button>

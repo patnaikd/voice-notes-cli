@@ -193,6 +193,7 @@ function TranscriptEditor({
   const dispatch = useDispatch();
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [pending, setPending] = useState<Line[] | null>(null);
+  const [splitAt, setSplitAt] = useState<Line | null>(null);
   const [busy, setBusy] = useState(false);
 
   const byKey = useMemo(() => {
@@ -244,14 +245,36 @@ function TranscriptEditor({
     }
   };
 
+  const split = async (regenerate: boolean) => {
+    const line = splitAt;
+    setSplitAt(null);
+    if (!line) return;
+    setBusy(true);
+    try {
+      const at = { segment_id: line.segment_id, source: line.source, id: line.id };
+      const meetings = await api.splitMeetingAt(meeting.id, at, regenerate);
+      dispatch({ type: "meetings_replaced", removed: [], meetings });
+      dispatch({
+        type: "toast",
+        level: "info",
+        message: `“${meetings[1].title}” is now a separate meeting${regenerate ? "; notes are being written for both" : ""}.`,
+      });
+    } catch {
+      /* toast */
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const total = parts.reduce((n, p) => n + p.lines.length, 0);
+  const firstLine = parts.find((p) => p.lines.length > 0)?.lines[0];
   if (total === 0) return <div className="empty">Empty transcript.</div>;
 
   return (
     <div className="transcript-editor" data-testid="transcript-editor">
       <div className="transcript-toolbar">
         <span className="muted small">
-          {selected.size ? `${selected.size} selected` : `${total} lines · select lines to delete them`}
+          {selected.size ? `${selected.size} selected` : `${total} lines · select lines to delete them, or ✂ to split the meeting at a line`}
         </span>
         {selected.size > 0 && (
           <>
@@ -302,7 +325,23 @@ function TranscriptEditor({
                       </span>
                       <span className="line-text">{line.text}</span>
                       <button
-                        className="icon-btn line-delete"
+                        className="icon-btn line-action"
+                        aria-label={`Split meeting before: ${line.text}`}
+                        title={
+                          live
+                            ? "Wait until this segment finishes recording"
+                            : line === firstLine
+                              ? "The meeting already starts here"
+                              : "Split here: this line starts a new meeting"
+                        }
+                        disabled={live || busy || line === firstLine}
+                        onClick={() => setSplitAt(line)}
+                        data-testid="split-line-btn"
+                      >
+                        ✂
+                      </button>
+                      <button
+                        className="icon-btn line-action line-delete"
                         aria-label="Delete line"
                         title={live ? "Wait until this segment finishes recording" : "Delete this line"}
                         disabled={live || busy}
@@ -318,6 +357,27 @@ function TranscriptEditor({
           </section>
         );
       })}
+      {splitAt && (
+        <ConfirmDialog
+          title="Split the meeting here?"
+          body={
+            <>
+              <p>
+                A new meeting starts at {fmtTimeSec(splitAt.wall)} with “{splitAt.text}”. Everything before it stays in “
+                {meeting.title}”.
+              </p>
+              <p>
+                Should the notes be written again for both meetings? Otherwise “{meeting.title}” keeps its current notes,
+                marked outdated, and the new meeting has none until you regenerate them.
+              </p>
+            </>
+          }
+          alternative={{ label: "Split only", onClick: () => void split(false) }}
+          confirmLabel="Split and regenerate notes"
+          onConfirm={() => void split(true)}
+          onCancel={() => setSplitAt(null)}
+        />
+      )}
       {pending && (
         <ConfirmDialog
           title={pending.length === 1 ? "Delete this line?" : `Delete ${pending.length} lines?`}

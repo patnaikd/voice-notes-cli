@@ -235,6 +235,34 @@ describe("App", () => {
     expect(screen.getAllByTestId("meeting-card").map((c) => c.textContent)).toEqual([expect.stringContaining("Review")]);
   });
 
+  it.each([
+    ["confirm-btn", true],
+    ["confirm-alternative", false],
+  ])("splits a meeting at a transcript line and asks about the notes (%s)", async (button, regenerate) => {
+    const lines = [line("a", { text: "Morning everyone" }), line("b", { text: "Next topic", wall: "2026-11-25T14:10:00-08:00" })];
+    const m1 = meeting("m1", { segment_ids: ["s1"], title: "Standup" });
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url === "/api/meetings/m1") return jsonResponse({ meeting: m1, segments: [seg("s1")], transcript_md: "", notes_md: null });
+      if (url === "/api/segments/s1") return jsonResponse({ segment: seg("s1"), lines, transcript_md: "" });
+      if (url === "/api/meetings/m1/split")
+        return jsonResponse([m1, meeting("m2", { segment_ids: ["s2"], title: "Meeting 14:10", notes_status: "none" })]);
+      return jsonResponse({ detail: "not found" }, 404);
+    });
+    renderWith({ segments: [seg("s1")], meetings: [m1] });
+    fireEvent.click(screen.getByText("Open"));
+    fireEvent.click(screen.getByTestId("tab-transcript"));
+    const buttons = (await screen.findAllByTestId("split-line-btn")) as HTMLButtonElement[];
+    expect(buttons.map((b) => b.disabled)).toEqual([true, false]);
+    fireEvent.click(buttons[1]);
+    await act(async () => {
+      fireEvent.click(screen.getByTestId(button));
+    });
+    const call = fetchMock.mock.calls.find(([url]) => url === "/api/meetings/m1/split")!;
+    expect(JSON.parse(call[1].body)).toEqual({ at: { segment_id: "s1", source: "mic", id: "b" }, regenerate_notes: regenerate });
+    expect((await screen.findByTestId("toast")).textContent).toContain("“Meeting 14:10” is now a separate meeting");
+    expect(screen.getAllByTestId("meeting-card")).toHaveLength(2);
+  });
+
   it("filters empty meetings and deletes the selected ones together", async () => {
     fetchMock.mockImplementation(async (url: string, init?: RequestInit) =>
       init?.method === "DELETE"

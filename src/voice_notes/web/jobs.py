@@ -160,6 +160,10 @@ class JobQueue:
 
     # Notes
 
+    def _signature(self, meeting: dict) -> list[tuple]:
+        """Changes when a meeting is merged or split, also when a split shortens its only segment."""
+        return [(i, self.server.store.segments[i]["ended_at"]) for i in meeting["segment_ids"]]
+
     async def _notes(self, job: dict):
         server, store = self.server, self.server.store
         meeting = store.meetings.get(job["target"])
@@ -174,13 +178,13 @@ class JobQueue:
             server.update_meeting(meeting, notes_status="skipped", notes_error=None,
                                   tag="empty" if store.is_silent(meeting) else None)
             return
-        signature = list(meeting["segment_ids"])
+        signature = self._signature(meeting)
         server.update_meeting(meeting, notes_status="running", notes_error=None)
         transcript, texts = await asyncio.to_thread(store.meeting_transcript, meeting, server.registry)
         if not has_content(texts):
             # Only filler or noise: nothing for Claude to summarize. Notes from before lines were deleted are kept.
             current = store.meetings.get(meeting["id"])
-            if current is None or current["segment_ids"] != signature:
+            if current is None or self._signature(current) != signature:
                 job["error"] = "Discarded: the meeting changed while notes were generated"
                 return
             server.update_meeting(current, notes_status="skipped", notes_error=None, tag="empty")
@@ -196,7 +200,7 @@ class JobQueue:
             notes = await refine(transcript, store.settings["model"], directory, progress=lambda event: None)
         description = await self._describe(notes, transcript, texts)
         current = store.meetings.get(meeting["id"])
-        if current is None or current["segment_ids"] != signature:
+        if current is None or self._signature(current) != signature:
             job["error"] = "Discarded: the meeting changed while notes were generated"
             return
         await asyncio.to_thread(atomic_write, directory / "notes.md", notes)

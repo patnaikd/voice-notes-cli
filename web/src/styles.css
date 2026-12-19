@@ -1363,6 +1363,10 @@ select:disabled {
   color: var(--text-2);
   font-size: 13.5px;
 }
+.modal-body p {
+  margin: 0 0 8px;
+  overflow-wrap: anywhere;
+}
 .modal-actions {
   display: flex;
   justify-content: flex-end;
@@ -1498,17 +1502,17 @@ select:disabled {
   margin: 0 -14px;
 }
 .edit-line {
-  grid-template-columns: 18px var(--time-col) minmax(80px, 140px) 1fr 28px;
+  grid-template-columns: 18px var(--time-col) minmax(80px, 140px) 1fr 24px 24px;
   align-items: center;
 }
-.edit-line .line-delete {
+.edit-line .line-action {
   visibility: hidden;
   width: 24px;
   height: 24px;
   color: var(--muted);
 }
-.edit-line:hover .line-delete,
-.edit-line .line-delete:focus-visible {
+.edit-line:hover .line-action,
+.edit-line .line-action:focus-visible {
   visibility: visible;
 }
 .edit-line .line-delete:hover:not(:disabled) {
@@ -1524,13 +1528,13 @@ select:disabled {
 }
 @media (max-width: 760px) {
   .edit-line {
-    grid-template-columns: 18px 1fr 28px;
+    grid-template-columns: 18px 1fr 24px 24px;
   }
   .edit-line .line-time,
   .edit-line .speaker {
     grid-column: 2;
   }
-  .edit-line .line-delete {
+  .edit-line .line-action {
     visibility: visible;
   }
 }

@@ -34,7 +34,7 @@ export interface Meeting {
   ended_at: string | null;
   notes_status: NotesStatus;
   notes_error: string | null;
-  /** Transcript lines were deleted after these notes were written. */
+  /** Transcript lines were deleted, or the meeting was split, after these notes were written. */
   notes_stale?: boolean;
   merged_by: null | "user" | "auto";
   auto_merge_reason: string | null;
