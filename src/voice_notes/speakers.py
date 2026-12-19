@@ -12,6 +12,8 @@ split out again. A speaker is a voice that is not merged into another one.
 Transcript journals store only UUIDs. Names are looked up when a transcript is
 rendered, so naming a speaker later corrects every past transcript.
 """
+from __future__ import annotations
+
 import json
 import os
 import re
